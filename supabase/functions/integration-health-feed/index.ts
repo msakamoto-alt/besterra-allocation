@@ -15,14 +15,15 @@
 // 項目：
 //   guid        … alert_key と JST の日付（同じ問題は 1 日 1 項目）
 //   pubDate     … first_seen（見張りが最初に見つけた時刻・DB が付ける）＝トリガーが新しい項目を見分ける基準
-//   title       … 「連携の異常：配置の取込（SF 本番 → 現場人員配置）」など
+//   title       … 「連携の異常：配置の取込（SF 本番 → 現場人員配置）」など。
+//                 alert_key が info: で始まる行（銀行マスタの毎週の更新で銀行・店が変わった回・bank_master_weekly.sql）は「お知らせ：」（2026-11-29.1）
 //   description … 何が起きているか（平文）
 //
 // 必要な Secrets：HEALTH_FEED_KEY（長いランダム文字列）
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-const VERSION = '2026-10-29.1';
+const VERSION = '2026-11-29.1';   // 2026-11-29.1: info: の行の見出しを「お知らせ：」に（前は全部「連携の異常：」）
 const TABLE = 'integration_alert';
 const WINDOW_DAYS = 3;   // これより前の警報は載せない
 const MAX_ITEMS = 30;
@@ -47,7 +48,7 @@ Deno.serve(async (req) => {
 
     const items = (data || []).map((r) => `
     <item>
-      <title>${xml('連携の異常：' + String(r.title || ''))}</title>
+      <title>${xml((String(r.alert_key).startsWith('info:') ? 'お知らせ：' : '連携の異常：') + String(r.title || ''))}</title>
       <link>${TOOL_URL}</link>
       <guid isPermaLink="false">${xml(String(r.alert_key) + '@' + String(r.day))}</guid>
       <pubDate>${new Date(r.first_seen).toUTCString()}</pubDate>
