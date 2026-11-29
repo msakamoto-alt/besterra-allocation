@@ -220,6 +220,7 @@ Object.assign(TorihikisakiView, {
         `<div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn" id="tmk-bm-exp"${empty ? ' disabled' : ''}>tera の形式で書き出す</button>` +
         `<button class="btn" id="tmk-bm-imp">CSV で取り込む</button><input type="file" id="tmk-bm-impf" accept=".csv" style="display:none">` +
         `<span class="mf" id="tmk-bm-since" style="font-size:11.5px">${this.esc(since)}</span></div>` +
+        `<div id="tmk-bm-weekly"></div>` +
       `</div>` +
       (empty ? '' :
         `<div style="display:flex;gap:8px;align-items:center;margin:14px 0 8px"><input class="inp" id="tmk-bm-q" placeholder="銀行名 支店名で探す" autocomplete="off" style="width:260px"><span class="mf" id="tmk-bm-n" style="font-size:11.5px"></span></div>` +
@@ -231,6 +232,7 @@ Object.assign(TorihikisakiView, {
     this.el('tmk-bm-imp').onclick = () => impf.click();
     impf.onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) this.bmImportFile(f); };
     if (empty) return;
+    this.bmRenderWeekly(stale);
     const q = this.el('tmk-bm-q');
     let timer = null;
     q.addEventListener('input', () => {
@@ -298,6 +300,76 @@ Object.assign(TorihikisakiView, {
     const cb = this.el('tmk-bm-chk-sus');
     if (cb) cb.onchange = () => { this.bmChkSuspended = cb.checked; this.bmRenderCheck(); };
     el.querySelectorAll('tr[data-cid]').forEach(tr => { tr.onclick = () => this.openDetail(tr.dataset.cid); });
+  },
+
+  // ===== 毎週の確かめと出典（2026-11-29 坂本さん：見本「銀行マスタの毎週の確かめと出典_今と案」の案で作る・出典の行も出す）=====
+  //   1 行目＝連携ログ（system bank_master・action weekly）の最後の 1 行と、帯と同じ連携の見張り（integration_health）から描く。
+  //   2 行目＝出典（取得元の決まり＝サイトの名前とページの URL を明記・取得元の注意書き）。毎週の確かめの記録があるときだけ出す。
+  //   読むだけ。読めなければ何も出さない（画面の本体を巻き込まない）。学習用DB では見に行かない（bmLogClient が null）。DB＝supabase/bank_master_weekly.sql
+  BM_WEEKLY_SRC: { name: '快適生活＠IT力', url: 'https://senrinomitiwohitoaside.com/bankdata/', note: '全国銀行協会の公式データではありません' },
+  BM_WEEKLY_COUNTS: [['銀行:新設', '銀行の新設'], ['銀行:改称', '銀行の改称'], ['銀行:廃止', '銀行の廃止'], ['銀行:復活', '銀行の復活'],
+    ['店:新設', '店の新設'], ['店:改称', '店の改称'], ['店:変更', '店の変更'], ['店:廃止', '店の廃止'], ['店:復活', '店の復活']],
+  bmWeeklyCounts(c) {
+    const o = c && typeof c === 'object' ? c : {};
+    return this.BM_WEEKLY_COUNTS.filter(([k]) => Number(o[k] || 0) > 0).map(([k, t]) => `${t} ${Number(o[k]).toLocaleString()}`).join('・');
+  },
+  // { last: 最後の記録（無ければ null）, health: 見張りの行／'none'＝見張りに行が無い（休み）／null＝読めなかった }。何も読めなければ null
+  async bmWeeklyRead() {
+    const sb = this.bmLogClient();
+    if (!sb) return null;
+    const safe = f => Promise.resolve().then(f).catch(e => ({ error: e }));
+    const [lg, hp] = await Promise.all([
+      safe(() => sb.from('integration_log').select('id,at,kind,trigger,counts,message,meta')
+        .eq('system', 'bank_master').eq('action', 'weekly').in('kind', ['run', 'error']).order('id', { ascending: false }).limit(1)),
+      safe(() => sb.rpc('integration_health')),
+    ]);
+    const logOk = !!(lg && !lg.error);
+    const last = logOk ? ((lg.data || [])[0] || null) : null;
+    const health = hp && !hp.error && Array.isArray(hp.data) ? (hp.data.find(r => r && r.alert_key === 'bank_master_weekly') || 'none') : null;
+    if (!logOk && !health) return null;
+    return { last, health };
+  },
+  // 札と 1 行の中身。値はどれも記録から（止めた理由・エラーと見張りの文は DB・関数が書いた文をそのまま）
+  bmWeeklyLine(w) {
+    const L = w.last, h = w.health;
+    if (h === 'none') return { cls: 'b-slate', label: '休み', at: '', text: '毎週の確かめは休んでいます', src: !!L };
+    if (!L) return h ? { cls: 'b-slate', label: 'まだ', at: '', text: '記録はまだありません', src: false } : null;
+    const m = L.meta && typeof L.meta === 'object' ? L.meta : {};
+    const st = String(m.status || (L.kind === 'error' ? 'error' : ''));
+    const file = m.file_name ? String(m.file_name) : '';
+    const cnt = this.bmWeeklyCounts(L.counts);
+    const reasons = Array.isArray(m.reasons) ? m.reasons.filter(Boolean).map(String) : [];
+    const bad = !!(h && h.ok === false);
+    const newList = s => (file ? `新しい一覧（${file}）：` : '') + s;
+    let r;
+    if (st === 'preview') r = ['b-amber', '反映待ち', newList((cnt || '変わる銀行・店はありません') + '（反映は管理者）')];
+    else if (st === 'pending') r = ['b-amber', '反映待ち', `前の一覧（${file}）の反映か見送りを待っています（管理者）`];
+    else if (st === 'stopped') r = ['b-red', '止めています', newList((reasons.join('／') || String(L.message || '止めました')) + (m.run_id ? '（反映か見送りは管理者）' : ''))];   // 形が違って止めたとき＝取込の行が無い＝反映も見送りも無い
+    else if (L.kind === 'error' || st === 'error') r = ['b-red', '要確認', '毎週の確かめでエラー：' + String(L.message || '（本文なし）').slice(0, 160)];
+    else if (bad) r = ['b-red', '要確認', String(h.detail || '').slice(0, 200)];
+    else if (st === 'same') r = ['b-green', '異常なし', `前と同じ一覧（${file}${m.page_date ? '・CSV最終更新日 ' + m.page_date : ''}）`];
+    else if (st === 'applied') r = ['b-green', '異常なし', `${L.trigger === '手動（SQL）' ? '管理者が反映' : '新しい一覧を反映'}（${file}：${cnt || '変わった銀行・店はありません'}）`];
+    else if (st === 'dismissed') r = ['b-green', '異常なし', m.superseded_by ? `前の一覧（${file}）を見送り（新しい一覧 ${m.superseded_by} が出たため）` : `管理者が見送り（${file}）`];
+    else r = ['b-slate', st || '—', String(L.message || '').slice(0, 160)];
+    return { cls: r[0], label: r[1], at: this.jstStamp(L.at), text: r[2], src: true };
+  },
+  async bmRenderWeekly(stale) {
+    let w = null;
+    try { w = await this.bmWeeklyRead(); } catch (e) { w = null; }
+    if (stale && stale()) return;
+    const box = this.el('tmk-bm-weekly');
+    if (!box) return;
+    const line = w ? this.bmWeeklyLine(w) : null;
+    const S = this.BM_WEEKLY_SRC;
+    const lbl = t => `<span class="mf" style="font-weight:800;font-size:11px">${t}</span>`;
+    box.innerHTML = !line ? '' :
+      `<div style="display:grid;grid-template-columns:78px 1fr;gap:5px 8px;align-items:baseline;font-size:12px;margin-top:12px;padding-top:9px;border-top:1px dashed var(--border)">` +
+        lbl('毎週の確かめ') +
+        `<span id="tmk-bm-wk-line"><span class="badge ${line.cls}">${this.esc(line.label)}</span> ` +
+          (line.at ? `<span class="tnum mf" style="margin-right:2px">${this.esc(line.at)}</span> ` : '') + `${this.esc(line.text)}</span>` +
+        (line.src ? lbl('出典') + `<span class="mf" id="tmk-bm-wk-src" style="font-size:11px">${this.esc(S.name)}（<a href="${this.esc(S.url)}" target="_blank" rel="noopener">${this.esc(S.url)}</a>）・${this.esc(S.note)}</span>` : '') +
+      `</div>`;
+    box.dataset.done = '1';
   },
 
   // ===== tera の形式で書き出す =====
