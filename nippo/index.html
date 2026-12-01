@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1e3a8a">
+  <meta name="format-detection" content="telephone=no">
+  <title>日報 | ベステラ 統合管理ツール</title>
+  <link rel="stylesheet" href="css/nippo.css?v=202612011530">
+</head>
+<body>
+  <!--
+    日報アプリ（携帯用ページ）：工事日報とヒヤリハット神社。
+    ログインは統合管理ツールと共通（../js/sync.js・sync/auth.js・config.js をそのまま読む。Tailwind と本体の画面は読まない）。
+    ?mihon=1 を付けて開くと、ログインをせずに見立ての応答だけで動く（画面の確かめ用）。
+  -->
+  <div class="np-app" id="np-app">
+    <main class="np-main" id="np-main"><div class="np-load">読み込んでいます…</div></main>
+  </div>
+  <noscript><p style="padding:16px">このページは JavaScript を有効にしてお使いください。</p></noscript>
+
+  <!-- 統合管理ツールと共通の部品（?v= は本体の index.html と同じ値にそろえる） -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../js/sync.js?v=202607061100"></script>
+  <script src="../js/sync/auth.js?v=202610271800"></script>
+  <script src="../js/config.js?v=202607061100"></script>
+
+  <!-- 日報アプリ（読み込みの順を変えない：util → mitate → api → ui → 各画面 → app） -->
+  <script src="js/nippo-util.js?v=202612011530"></script>
+  <script src="js/nippo-mitate.js?v=202612011530"></script>
+  <script src="js/nippo-api.js?v=202612011530"></script>
+  <script src="js/nippo-ui.js?v=202612011530"></script>
+  <script src="js/nippo-home.js?v=202612011530"></script>
+  <script src="js/nippo-report.js?v=202612011530"></script>
+  <script src="js/nippo-hiyari.js?v=202612011530"></script>
+  <script src="js/nippo-app.js?v=202612011530"></script>
+</body>
+</html>

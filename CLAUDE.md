@@ -38,6 +38,7 @@
 | `js/mock_data.js` | `processRawTables`のフォールバック用（Supabase空応答時の保険）。**削除しない** |
 | `js/config.js` | 接続設定（SHEET_ID / SUPABASE_URL / ANON_KEY / USE_SUPABASE / ADMIN_FN） |
 | `css/styles.css` | 補助CSS（基本はTailwind CDN） |
+| `nippo/*` | 日報アプリ（携帯用の別ページ・工事日報＋ヒヤリハット神社）。本体の index.html からは読み込まない（下の「日報アプリ」の節） |
 | `supabase/*.sql` | DB変更の履歴（実行はSupabase SQL Editorで手動） |
 
 **script読込順（index.html末尾・変更注意）**:
@@ -123,6 +124,21 @@ HTML（自己完結）/PDF（html2canvas＋jsPDF・1枚長尺）でワンクリ�
 - ⚠️PDFのラベル/バーの微妙な縦ズレは html2canvas 自体のテキスト計測誤差（ライブDOMは正常）。
   ブラウザ印刷への切替は環境依存を理由に不採用（2026-07-09ユーザー判断）＝多少のズレは許容仕様。
 - 検証 = verify_weekly_report.py（個別実行・48 PASS）。
+
+## 日報アプリ（携帯用ページ・2026-12-01 骨組み）
+
+`nippo/index.html` = 携帯で操作する別ページ（工事日報＋ヒヤリハット神社）。本体（index.html）からは読み込まない＝今の画面には影響しない。本体からの入口（リンク）もまだ無い。
+- 作り方は本体と同じ（Vanilla JS・ビルドなし・グローバルシングルトン）。名前は `Np*`（`NpUtil` `NpStore` `NpKeep` `NpMitate` `NpApi` `NpUi` `NpHome` `NpReport` `NpHiyari` `NpApp`）で、本体の `Sync`/`App`/各View と重ならない。Tailwind・app.js は読まない（見た目は `nippo/css/nippo.css` だけ）。
+- **ログインは本体と共通**: `../js/sync.js`・`../js/sync/auth.js`・`../js/config.js` をそのまま読む（Sync 側は変えない）。
+  🔴この 3 本の `?v=` は index.html と同じ値にそろえる（index.html 側を上げたら `nippo/index.html` も上げる）。
+  依存している Sync の契約: `refreshSession` / `login` / `logout` / `changeOwnPassword` / `loginErrorMessage` / `role` / `userId` / `email` / `displayName` / `mustChangePw` / `ROLE_LABELS`。
+- 🔴**SF とはまだつないでいない**: `NpApi.backend = 'mitate'`（見立ての応答 = `nippo/js/nippo-mitate.js`。データはタブの sessionStorage だけで、どこにも送らない）。
+  この間は上の帯に「見立て」の札が出る。SF 側の受け口と Edge Function ができたら、`nippo/js/nippo-api.js` だけを直してつなぐ（画面は NpApi の戻りの形にだけ依存）。
+- `?mihon=1` を付けて開くと、ログインなしで見立ての応答だけで動く（画面の確かめ用）。
+- 🔴見立てのデータ（工事・会社・人の名前・案件番号）は架空の値だけ。本物を入れない（Publicリポジトリ）。
+- 検証 = verify_nippo.py（個別実行・126 PASS。携帯の幅で動かす。Supabase への呼び出しはブラウザの中で偽の応答に差し替える＝本番へ送らない）。
+  見本と並べた画像 = verify_nippo_compare.py。verify_all.py には入れていない。
+- 画面の見本・経緯 = `Box\…\ツール【統合管理】\日報アプリ\`（セッション記録_2026-12-01_携帯の画面の骨組み.md §0）。
 
 ## 将来の改修候補（刷新で見送ったもの）
 
