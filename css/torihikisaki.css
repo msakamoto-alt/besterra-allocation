@@ -353,3 +353,15 @@ background:var(--bg);color:var(--fg);font-size:13px;line-height:1.55;font-featur
 #tab-torihikisaki .tmk-credit{padding:6px 24px 14px;font-size:10.5px;color:var(--mf);line-height:1.6;}
 #tab-torihikisaki .hs-tbl .badge{white-space:nowrap;}
 #tab-torihikisaki .hs-tbl a{color:var(--primary);text-decoration:underline;text-underline-offset:2px;}
+/* 法人番号の無い会社（第 2 段・2026-12-07）・法人番号の欄の横の「社名で探す」 */
+#tab-torihikisaki .hb-tbl td{vertical-align:top;white-space:normal;}
+#tab-torihikisaki .hb-tbl tr{cursor:default;}
+#tab-torihikisaki .hb-tbl td.mono{font-family:Consolas,monospace;white-space:nowrap;}
+#tab-torihikisaki .hb-tbl td.hb-co{min-width:230px;max-width:320px;border-right:1px solid var(--border);background:var(--card);}
+#tab-torihikisaki .hb-tbl tbody.hb-grp{border-top:2px solid var(--border);}
+#tab-torihikisaki .hb-tbl .hb-ops{margin-top:6px;display:flex;gap:10px;align-items:center;font-size:11.5px;}
+#tab-torihikisaki .hb-tbl td.hb-pick{text-align:center;width:44px;}
+#tab-torihikisaki .hb-tbl .badge{white-space:nowrap;margin:0 4px 3px 0;display:inline-block;}
+#tab-torihikisaki .hb-tbl tr.hb-on td:not(.hb-co){background:var(--accent-bg);}
+#tab-torihikisaki .hb-tbl a{color:var(--primary);text-decoration:underline;text-underline-offset:2px;}
+#tab-torihikisaki .hojinassist a{color:var(--primary);}

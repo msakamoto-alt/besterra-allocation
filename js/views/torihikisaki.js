@@ -57,8 +57,8 @@ const TorihikisakiView = {
   LS: { cols: 'tmk_cols', fmt: 'tmk_fmt', theme: 'tmk_theme' },
   FORMATS: ['単票フォーム', '2カラム', 'カード', 'フォーカス', 'Excel風グリッド'],
   NAV: [['list', '▦', '会社一覧'], ['new', '＋', '新規登録・編集'], ['group', '⛓', 'グループ・グループの与信'], ['asc', '🛡', '反社チェック'], ['apichk', '🔄', 'API更新チェック'],
-    ['bank', '🏦', '銀行マスタ'], ['sys', '⇄', 'システム連携'], ['history', '🕘', '変更履歴'], ['ilog', '📡', '連携ログ']],
-  TITLES: { list: '会社一覧', new: '新規登録・編集', group: 'グループ・グループの与信', apichk: 'API更新チェック', bank: '銀行マスタ', sys: 'システム連携', history: '変更履歴', ilog: '連携ログ', detail: '' },
+    ['hojin', '🔢', '法人番号の無い会社'], ['bank', '🏦', '銀行マスタ'], ['sys', '⇄', 'システム連携'], ['history', '🕘', '変更履歴'], ['ilog', '📡', '連携ログ']],
+  TITLES: { list: '会社一覧', new: '新規登録・編集', group: 'グループ・グループの与信', apichk: 'API更新チェック', hojin: '法人番号の無い会社', bank: '銀行マスタ', sys: 'システム連携', history: '変更履歴', ilog: '連携ログ', detail: '' },
 
   // ===== Box 埋め込み（2026-08-28 坂本さん指示） =====
   // 対象＝Box `030_財務経理課 / 00_取引先コード`。
@@ -739,6 +739,7 @@ const TorihikisakiView = {
     this.el('tmk-title').textContent = this.TITLES[v] || '';
     if (v === 'list') this.renderList();
     else if (v === 'apichk') this.renderApiCheck();
+    else if (v === 'hojin') this.renderHojinBulk();
     else if (v === 'bank') this.renderBankGlobal();
     else if (v === 'sys') this.renderSysGlobal();
     else if (v === 'history') this.renderHistGlobal();
@@ -1685,6 +1686,27 @@ const TorihikisakiView = {
     render(false);
   },
 
+  // 法人番号の欄の横の「社名で探す」（入口 C・2026-12-07 第 2 段）。会社の詳細（既存社）だけ。新規登録は②の「社名で探す」（入口 A）。
+  //   窓は台帳の社名と本社住所（都道府県・市区町村）で絞って開き、すぐ探す。「入れる」で欄に入れる＝未保存の変更（保存で確定・履歴に「(国税庁API)」の印）
+  wireHojinAssist(host, ownerOf, api, refreshBadge) {
+    if (this.isNew || !this.detail) return;
+    const CN = 'company.corporate_number';
+    const el = host.querySelector(`[data-path="${CN}"]`);
+    const f = ownerOf[CN];
+    if (!el || el.disabled || !f) return;
+    let box = el.parentElement.querySelector('.hojinassist');
+    if (!box) { box = document.createElement('div'); box.className = 'mf subnote hojinassist'; el.parentElement.appendChild(box); }
+    box.innerHTML = '<a href="#" data-hs-edit>🔎 社名で探す</a>（国税庁に問い合わせます）';
+    box.querySelector('[data-hs-edit]').onclick = e => {
+      e.preventDefault();
+      this.openHojinSearch({ from: 'edit', ctx: {
+        host, api, f, refreshBadge, box, cid: this.detail.company.company_id,
+        name: this.hbQueryName(api.get('company.official_name')), pref: api.get('company.prefecture'),
+        line: api.get('company.address_line'), reg: api.get('company.registered_address'), current: String(api.get(CN) || '').trim(),
+      } });
+    };
+  },
+
   // 入力欄の配線（パス方式）。data-path=編集値・data-gen=自動生成・data-tmk-type=種別チェック
   wireFieldInputs(host, fields, api) {
     const ownerOf = {};
@@ -1744,6 +1766,7 @@ const TorihikisakiView = {
       });
     });
     this.wirePostalAssist(host, ownerOf, api, refreshBadge);   // 〒⇄住所の入力補助（郵便番号API）
+    this.wireHojinAssist(host, ownerOf, api, refreshBadge);    // 法人番号の欄の横の「社名で探す」（入口 C・国税庁）
     // 自動生成: 半角カナ=全角カナから機械変換（99.2%一致を実測済み）・半角社名=正式社名から候補
     host.querySelectorAll('[data-gen]').forEach(btn => {
       btn.onclick = () => {
@@ -4882,9 +4905,12 @@ const TorihikisakiView = {
   // 国税庁の法人番号Web-API（関数の search_kokuzei）で候補を出し、本店所在地で見分けて選ぶ。
   //   入口 A＝新規登録の②「社名で探す」：選ぶ → 13 桁を入れて今の hojinCheck（登録済みなら既存の会社を開く／無ければ国税庁から 9 項目）
   //   入口 B＝一覧の上「法人番号を調べる」：登録済みなら開く／無ければ新規登録の②へ進めて同じ確認を通す
+  //   入口 C＝会社の詳細の法人番号の欄の横（第 2 段）：選ぶ → その欄に入れる（未保存）
+  //   一覧＝左の「法人番号の無い会社」の「窓で探す」（第 2 段）：選ぶ → 一覧のその会社の候補に加えて選んだ状態にする
   // 🔴文字を打つたびには問い合わせない（「探す」か Enter のときだけ）。規約が禁じる「短時間における大量アクセス」に当たらないように
+  //   会社ごとの入口（C・一覧）だけは、開いたときに 1 回探す（人が押して開いたとき）
   HS_INVOICE_AUTO: 20,   // インボイスを自動で照会する社数（残りは行ごとの「照会」）
-  hsState: null,         // { from, form, last, closedOk }。窓を閉じても条件と結果を覚えておく
+  hsState: null,         // { from, ctx, form, genForm, last, closedOk }。窓を閉じても条件と結果を覚えておく（会社ごとの入口は毎回その会社で始める）
   hsCity: null,          // 都道府県・市区町村の表（assets/jp_city_codes.json・総務省の団体コード）
 
   async hsLoadCity() {
@@ -4899,10 +4925,14 @@ const TorihikisakiView = {
     const ov = this.el('tmk-ov-hojin');
     const body = this.el('tmk-hojin-body');
     if (!ov || !body) return;
-    const st = this.hsState || (this.hsState = { form: { name: '', mode: '2', pref: '', city: '', change: true, close: true }, last: null });
-    if (st.from && st.from !== (opts.from || 'lookup')) st.last = null;   // 入口が変わったら前の結果は出さない（ボタンの意味が変わるため）
-    st.from = opts.from || 'lookup';
+    const st = this.hsState || (this.hsState = { genForm: { name: '', mode: '2', pref: '', city: '', change: true, close: true }, last: null });
+    const from = opts.from || 'lookup';
+    // 入口が変わったら前の結果は出さない（ボタンの意味が変わるため）。会社ごとの入口は、前の会社の結果も出さない
+    if (opts.ctx || st.ctx || (st.from && st.from !== from)) st.last = null;
+    st.from = from;
+    st.ctx = opts.ctx || null;
     st.closedOk = null;
+    st.form = st.ctx ? { name: st.ctx.name || '', mode: '2', pref: '', city: '', change: true, close: true } : st.genForm;
     const f = st.form;
     body.innerHTML =
       '<div class="hs-form">' +
@@ -4915,7 +4945,11 @@ const TorihikisakiView = {
         '<button class="btn btn-primary" id="tmk-hs-go">探す</button>' +
       '</div>' +
       '<div class="mf hs-hint">ひらがな・カタカナ・空白の違いは国税庁が吸収します。同じ名前の会社が多いときは、本店所在地で見分けてください。' +
-        (st.from === 'new' ? '選ぶと法人番号が入り、いつもの確認（登録済みなら既存の会社を開く）に進みます。' : '登録済みの会社は「開く」、無い会社は「新規登録へ」で登録に進めます。') + '</div>' +
+        (st.from === 'new' ? '選ぶと法人番号が入り、いつもの確認（登録済みなら既存の会社を開く）に進みます。'
+          : st.from === 'edit' ? '「入れる」で、この会社の法人番号の欄に入ります（「保存」で確定）。'
+          : st.from === 'bulk' ? '「選ぶ」で、一覧のこの会社の候補に加えて選んだ状態にします。'
+          : '登録済みの会社は「開く」、無い会社は「新規登録へ」で登録に進めます。') +
+        '<span id="tmk-hs-ctxnote"></span></div>' +
       '<div id="tmk-hs-msg"></div><div id="tmk-hs-res"></div>' +
       `<div class="hs-credit">${TM_ENRICH.CREDIT.map(s => this.esc(s)).join('<br>')}</div>`;
     ov.classList.add('on');
@@ -4929,6 +4963,14 @@ const TorihikisakiView = {
     try {
       const cc = await this.hsLoadCity();
       prefSel.insertAdjacentHTML('beforeend', cc.prefs.map(([c, n]) => `<option value="${this.esc(c)}">${this.esc(n)}</option>`).join(''));
+      if (st.ctx) {
+        // 会社ごとの入口：台帳の本社住所から都道府県・市区町村を選んでおく（同じ市区町村の候補には印が付く）
+        const ad = this.hbAddrOf({ prefecture: st.ctx.pref, address_line: st.ctx.line, registered_address: st.ctx.reg });
+        st.ctx.ad = ad;
+        if (ad) { f.pref = ad.pref; f.city = ad.city ? (ad.city.kind === 'd' ? `d:${ad.city.code}:${ad.city.name}` : `c:${ad.city.code}`) : ''; }
+        const note = this.el('tmk-hs-ctxnote');
+        if (note) note.textContent = ad ? `台帳の本社住所（${ad.prefName}${ad.city ? ad.city.name : ''}）で絞ってあります。` : '台帳に本社住所が無いので、全国で探します。';
+      }
       prefSel.value = f.pref || '';
       this.hsFillCity(prefSel.value, f.city || '');
     } catch (e) {
@@ -4936,6 +4978,7 @@ const TorihikisakiView = {
       this.el('tmk-hs-msg').innerHTML = `<div class="alert warn">${this.esc(String(e.message || e))}（都道府県・市区町村で絞らずに探せます）</div>`;
     }
     if (st.last) this.hsRender(st.last);
+    else if (st.ctx && f.name) this.hsRun();   // 会社ごとの入口は、開いたらすぐ探す
   },
 
   // 市区町村の選択肢。政令市は「〇〇市（全区）」（都道府県で引いて市の名前で絞る）と、その下に区（区のコードで引く）
@@ -4960,6 +5003,7 @@ const TorihikisakiView = {
       close: this.el('tmk-hs-close').checked,
     };
     this.hsState.form = f;
+    if (!this.hsState.ctx) this.hsState.genForm = f;   // 会社ごとの入口の条件は、調べるだけの入口に持ち越さない
     const p = { name: f.name, mode: f.mode, change: f.change ? '1' : '0', close: f.close ? '1' : '0' };
     if (f.pref) p.pref = f.pref;
     if (f.city.startsWith('c:')) p.city = f.city.slice(2);
@@ -5009,14 +5053,29 @@ const TorihikisakiView = {
     const head = `<div class="hs-sum"><b>${cs.length ? this.esc(d.companyCount) + ' 社' : '該当なし'}</b> ` +
       `<span class="mf">（国税庁の ${this.esc(d.count)} 行・国税庁の最終更新 ${this.esc(d.lastUpdateDate || '—')}${cs.length > 1 ? '　並び：閉鎖していない会社が先' : ''}）</span></div>` +
       notes.map(n => `<div class="alert warn">${this.esc(n)}</div>`).join('');
+    const ctx = this.hsState.ctx;
     if (!cs.length) {
-      res.innerHTML = head + '<div class="mf" style="padding:8px 2px">見つかりませんでした。部分一致にする・旧商号や閉鎖も含める・所在地の絞り込みを外す、を試してください。</div>';
+      // 会社ごとの入口は台帳の住所で絞って開くので、移転した会社は出ない。絞りを外す近道を出す
+      const wide = ctx && (this.hsState.form.city || this.hsState.form.pref)
+        ? ` <button class="btn btn-sm" id="tmk-hs-wide">${this.hsState.form.city ? '市区町村を外して探す' : '都道府県を外して探す'}</button>` : '';
+      res.innerHTML = head + `<div class="mf" style="padding:8px 2px">見つかりませんでした。部分一致にする・旧商号や閉鎖も含める・所在地の絞り込みを外す、を試してください。${wide}</div>`;
+      const w = this.el('tmk-hs-wide');
+      if (w) w.onclick = () => {
+        if (this.el('tmk-hs-city').value) this.el('tmk-hs-city').value = '';
+        else { this.el('tmk-hs-pref').value = ''; this.hsFillCity('', ''); }
+        this.hsRun();
+      };
       return;
     }
     const rowsHtml = cs.map(c => {
       const num = c.corporateNumber;
       const reg = this.hsRegistered(num);
       const closed = !!c.closeDate;
+      // 会社ごとの入口：別の会社に登録済みの番号は入れられない（二重登録）。いま欄に入っている番号には印
+      const other = ctx && reg && reg.company_id !== ctx.cid;
+      const cur = ctx && ctx.current && ctx.current === num;
+      const cityMark = ctx && ctx.ad && this.hbSameCity(ctx.ad, c)
+        ? `<div><span class="badge b-green">${this.hbStreetHit(ctx.ad, c) ? '台帳と番地まで同じ' : '台帳と同じ市区町村'}</span></div>` : '';
       const tera = reg && (this.codesByCid[reg.company_id] || {}).tera;
       const nm = c.hihyoji ? '<span class="mf">（非表示の法人＝商号・所在地は公表されていません）</span>' : `<b>${this.esc(c.name)}</b>`;
       const old = (c.oldNames || []).length ? `<div class="hs-old">旧商号：${c.oldNames.map(x => this.esc(x)).join('／')}</div>` : '';
@@ -5028,17 +5087,19 @@ const TorihikisakiView = {
       const regHtml = reg
         ? `<span class="badge b-slate">登録済み</span><div class="mf">${this.esc(reg.official_name)}${tera ? '（' + this.esc(tera) + '）' : ''}</div>`
         : '<span class="mf">—</span>';
-      const pickLabel = from === 'new' ? '選ぶ' : (reg ? '開く' : '新規登録へ');
+      const pickLabel = from === 'new' ? '選ぶ' : from === 'edit' ? '入れる' : from === 'bulk' ? '選ぶ' : (reg ? '開く' : '新規登録へ');
+      const pickBtn = cur ? '<span class="badge b-slate">いまの番号</span>'
+        : other ? `<button class="btn btn-sm" disabled title="別の会社（${this.esc(reg.official_name)}）に登録済みです">${pickLabel}</button>`
+        : `<button class="btn btn-sm${closed ? '' : ' btn-primary'}" data-hs-pick="${this.esc(num)}">${pickLabel}</button>`;
       return `<tr class="${closed ? 'hs-closed' : ''}">` +
         `<td class="mono">${this.esc(num)}</td>` +
         `<td>${nm}${old}${unk}</td>` +
-        `<td>${this.esc(c.address || '')}</td>` +
+        `<td>${this.esc(c.address || '')}${cityMark}</td>` +
         `<td class="mono">${this.esc(fmtZip(c.postCode))}</td>` +
         `<td>${state}</td>` +
         `<td data-hs-inv="${this.esc(num)}"><span class="mf">—</span></td>` +
         `<td>${regHtml}</td>` +
-        `<td class="hs-act"><button class="btn btn-sm" data-hs-copy="${this.esc(num)}" title="法人番号を写す">写す</button> ` +
-        `<button class="btn btn-sm${closed ? '' : ' btn-primary'}" data-hs-pick="${this.esc(num)}">${pickLabel}</button></td></tr>`;
+        `<td class="hs-act"><button class="btn btn-sm" data-hs-copy="${this.esc(num)}" title="法人番号を写す">写す</button> ${pickBtn}</td></tr>`;
     }).join('');
     res.innerHTML = head + '<div class="hs-tblwrap"><table class="tbl hs-tbl"><thead><tr><th>法人番号</th><th>商号</th><th>本店所在地</th><th>〒</th><th>状態</th><th>インボイス</th><th>この台帳</th><th></th></tr></thead>' +
       `<tbody>${rowsHtml}</tbody></table></div>`;
@@ -5113,6 +5174,19 @@ const TorihikisakiView = {
       return;
     }
     st.closedOk = null;
+    // 会社ごとの入口（C・一覧）：別の会社に登録済みの番号は入れない（ボタンも押せなくしてある・二重登録の止めは保存の時点にもある）
+    if ((st.from === 'edit' || st.from === 'bulk') && st.ctx) {
+      const x = st.ctx;
+      const reg = this.hsRegistered(num);
+      if (reg && reg.company_id !== x.cid) {
+        this.el('tmk-hs-msg').innerHTML = `<div class="alert warn">この法人番号は登録済みです：${this.esc(reg.official_name)}（二重登録はできません）</div>`;
+        return;
+      }
+      this.el('tmk-ov-hojin').classList.remove('on');
+      if (st.from === 'edit') this.hsPutEdit(x, num, c);
+      else this.hbAdopt(x.cid, c);
+      return;
+    }
     this.el('tmk-ov-hojin').classList.remove('on');
     if (st.from === 'new' && this.el('tmk-hojin')) {
       this.el('tmk-hojin').value = num;
@@ -5126,6 +5200,410 @@ const TorihikisakiView = {
     await this.chooseMethod('hojin');
     this.el('tmk-hojin').value = num;
     await this.hojinCheck();
+  },
+
+  // 入口 C：選んだ番号を会社の詳細の法人番号の欄に入れる（未保存の変更・出所の印は「国税庁API」）
+  hsPutEdit(x, num, c) {
+    if (!this.detail || this.detail.company.company_id !== x.cid) return;   // 窓を開いているあいだに別の会社へ移っていたら入れない
+    const label = TM_ENRICH.badgeLabel('kokuzei');
+    this.setApiValue(x.host, x.api, x.f, 'company.corporate_number', num, label);
+    x.refreshBadge(x.f);
+    if (x.box && x.box.isConnected) {
+      x.box.innerHTML = `<span class="badge b-green">入れました</span> ${this.esc(num)}${c && c.name ? '（' + this.esc(c.name) + '）' : ''}。` +
+        `「保存」で確定します（出所は「${this.esc(label)}」と記録されます）。 <a href="#" data-hs-edit>もう一度探す</a>`;
+      x.box.querySelector('[data-hs-edit]').onclick = e => {
+        e.preventDefault();
+        this.openHojinSearch({ from: 'edit', ctx: Object.assign({}, x, { current: num, ad: undefined }) });
+      };
+    }
+  },
+
+  // ===== 法人番号の無い会社に候補を当てる（第 2 段・2026-12-07） =====
+  // 法人番号が空の有効社（休止・試験の会社と、法人/個人区分＝個人・国内/海外区分＝海外は除く）を社名で国税庁に問い合わせ、
+  //   本店所在地と照らして候補を並べる。🔴候補は人が選ぶ（自動では入れない）。反映は CSV 取込と同じ経路＝1 社ずつ変更履歴に「(国税庁API)」
+  //   問い合わせは 1 社ずつ・間を空ける（API更新チェックと同じ。規約の「短時間における大量アクセス」に当たらないように）
+  HB_PAUSE: 350,
+  HB_SHOW: 3,          // 1 社に並べる候補の数（残りは「窓で探す」で見る）
+  hbState: null,       // { res: {cid: 照会の結果}, pick: {cid: 選んだ法人番号}, busy }。画面を離れても覚えておく
+
+  // 対象の会社を、国税庁で見つかりやすい順に並べて返す（照会も一覧の表示もこの順）
+  //   2026-12-07 に本番で確かめた：社名に法人格がある会社は 8 割で候補が出て、空白のある社名（個人の名前など）は 1 社も出なかった。
+  //   台帳の順（会社コードの小さい順）のままだと、はじめの 50 社にほとんど候補が出ない
+  hbTargets() {
+    const list = (this.rows || []).filter(r => !r.is_suspended && !r.is_test && !String(r.corporate_number || '').trim()
+      && r.entity_class !== '個人' && r.domestic_class !== '海外');
+    const rank = new Map(list.map(r => [r, this.hbRank(r)]));
+    const num = v => (/^\d+$/.test(String(v)) ? Number(v) : NaN);
+    return list.sort((a, b) => {
+      const ia = num(a.company_id), ib = num(b.company_id);
+      return rank.get(a) - rank.get(b)
+        || (!isNaN(ia) && !isNaN(ib) ? ib - ia : String(b.company_id).localeCompare(String(a.company_id)));   // 同じ中では新しく登録した会社から
+    });
+  },
+
+  // 0＝社名に法人格（略記も）がある 1＝法人格は無く空白も無い 2＝空白がある・社名なし（空白は支店の名前を落としてから見る）
+  hbRank(r) {
+    const n = String(r.official_name || '').normalize('NFKC');
+    const q = this.hbQueryName(r.official_name);
+    if (!q) return 2;
+    if (this.HB_ABBR.test(n) || this.hbForms().some(x => n.includes(x))) return 0;
+    return /\s/.test(q) ? 2 : 1;
+  },
+
+  HB_ABBR: /\((?:株|有|同|資|名|合|一社|一財|公社|公財|特非|医|社福|学|宗|独|財|社)\)/,   // 略記（NFKC の後なので括弧は半角・㈱ も (株) になる）
+  hbForms() {
+    if (!this._hbForms) this._hbForms = this.CORP_FORMS.map(x => x.normalize('NFKC')).sort((a, b) => b.length - a.length);   // 長いものから外す
+    return this._hbForms;
+  },
+
+  // 社名を照らし合わせる鍵：法人格・略記・空白・中黒を除き、カタカナをひらがなに寄せる（関数の ntaLooseKey と同じ考え方）
+  hbKey(s) {
+    let t = String(s || '').normalize('NFKC');
+    t = t.replace(new RegExp(this.HB_ABBR.source, 'g'), '');
+    this.hbForms().forEach(x => { t = t.split(x).join(''); });
+    t = t.replace(/[\s・.,，、。]/g, '').toLowerCase();
+    return t.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+  },
+
+  // 国税庁には本店の商号しか無い。「○○株式会社 大阪支店」のように空白のあとに付いた支店・営業所の名前は落として送る
+  hbQueryName(name) {
+    return String(name || '').replace(/[\s　]+\S*(?:支店|支社|営業所|出張所|事業所|工場)$/, '').trim();
+  },
+
+  // 台帳の住所 → { pref: '13', prefName: '東京都', city: { code, name, kind } | null }
+  //   市区町村は団体コードの表で、住所の書き出しに最も長く合うもの（政令市は区まで合えば区）。都道府県が無ければ登記の所在地から
+  hbAddrOf(r) {
+    const cc = this.hsCity;
+    if (!cc || !r) return null;
+    const flat = s => String(s || '').normalize('NFKC').replace(/\s/g, '');
+    const pname = flat(r.prefecture), ra = flat(r.registered_address);
+    let line = flat(r.address_line);
+    let pref = cc.prefs.find(([, n]) => n === pname) || cc.prefs.find(([, n]) => line.startsWith(n));
+    if (!pref) pref = cc.prefs.find(([, n]) => ra.startsWith(n));
+    if (!pref) return null;
+    if (!line && ra.startsWith(pref[1])) line = ra;
+    if (line.startsWith(pref[1])) line = line.slice(pref[1].length);
+    const find = s => {
+      let hit = null;
+      (cc.cities[pref[0]] || []).forEach(([code, name, kind]) => {
+        if (s && s.startsWith(name) && (!hit || name.length > hit.name.length)) hit = { code, name, kind: kind || 'c' };
+      });
+      return hit;
+    };
+    // 「○○郡△△町」は郡を外して引く（団体コードの表の町村名に郡は付いていない）。郡山市のように郡で始まる市はそのまま当たる
+    const g = line.replace(/^[^\d郡]{1,5}郡/, '');
+    const c1 = find(line), c2 = c1 ? null : find(g);
+    const city = c1 || c2;
+    const rest = city ? (c1 ? line : g).slice(city.name.length) : '';   // 市区町村より後ろ（町名・番地）
+    return { pref: pref[0], prefName: pref[1], city, rest };
+  },
+
+  // 町名・番地を比べる形：NFKC・空白なし・頭の「大字」「字」を外す・漢数字の丁目は数字に・丁目／番地／番／号／の と数字の間のハイフンのゆれを「-」に
+  //   例「黒石113番地11」「黒石113-11」→ 黒石113-11 ／「吉原三丁目12番16号」→ 吉原3-12-16
+  hbStreetKey(s) {
+    let t = String(s || '').normalize('NFKC').replace(/\s/g, '').replace(/^(?:大字|字)/, '');
+    t = t.replace(/([一二三四五六七八九十]+)丁目/g, (m, k) => this.hbKanjiNum(k) + '丁目');
+    t = t.replace(/(\d)[‐‑‒–—―−ー](?=\d)/g, '$1-');
+    t = t.replace(/(\d)(?:丁目|番地の|番地|番の|番|号の|号|の)(?=\d)/g, '$1-');
+    t = t.replace(/(\d)(?:丁目|番地|番|号)(?!\d)/g, '$1');
+    return t.replace(/-+/g, '-');
+  },
+  hbKanjiNum(k) {   // 一〜九十九（丁目に使う分だけ）
+    const d = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    const i = k.indexOf('十');
+    if (i < 0) return k.split('').reduce((a, ch) => a * 10 + (d[ch] || 0), 0);
+    return (i === 0 ? 1 : d[k[0]] || 0) * 10 + (d[k.slice(i + 1)] || 0);
+  },
+
+  // 台帳の住所と候補の本店の、市区町村より後ろ（町名・番地）が同じか。両方に番地の数字があるときだけ比べる。
+  //   片方の後ろにビルの名前などが続いても同じとみる（続く字が数字なら別の番地）
+  hbStreetHit(ad, c) {
+    if (!this.hbSameCity(ad, c)) return false;
+    const a = this.hbStreetKey(ad.rest);
+    const full = String(c.address || '').normalize('NFKC').replace(/\s/g, '');
+    const head = (String(c.prefectureName || '') + String(c.cityName || '')).normalize('NFKC').replace(/\s/g, '');
+    const b = this.hbStreetKey(full.startsWith(head) ? full.slice(head.length) : '');
+    if (!/\d/.test(a) || !/\d/.test(b)) return false;
+    const pre = (x, y) => x.startsWith(y) && !/\d/.test(x.charAt(y.length));
+    return a === b || pre(b, a) || pre(a, b);
+  },
+
+  // 社名の法人格（略記は正式な名前に直す）。無ければ null
+  HB_ABBR_MAP: { 株: '株式会社', 有: '有限会社', 同: '合同会社', 資: '合資会社', 名: '合名会社', 一社: '一般社団法人', 一財: '一般財団法人',
+    公社: '公益社団法人', 公財: '公益財団法人', 特非: '特定非営利活動法人', 医: '医療法人', 社福: '社会福祉法人', 学: '学校法人', 宗: '宗教法人',
+    独: '独立行政法人', 財: '財団法人', 社: '社団法人' },
+  hbFormOf(s) {
+    const n = String(s || '').normalize('NFKC');
+    const a = n.match(this.HB_ABBR);
+    if (a) return this.HB_ABBR_MAP[a[0].slice(1, -1)] || null;
+    return this.hbForms().find(x => n.includes(x)) || null;
+  },
+
+  // 候補の本店が台帳の市区町村と同じか（同じ名前の区が別の市にあるので、都道府県もそろえて見る）
+  hbSameCity(ad, c) {
+    if (!ad || !ad.city || String(c.prefectureName || '') !== ad.prefName) return false;
+    const cn = String(c.cityName || '');
+    return cn === ad.city.name || cn.endsWith(ad.city.name) || (ad.city.kind === 'd' && cn.startsWith(ad.city.name));
+  },
+
+  // 一致の印と並びの点（社名 4／旧商号 2 ＋ 番地まで 3／市区町村 2／都道府県 1 ＋ 法人格も同じ 1 − 閉鎖 3）
+  hbMatch(r, ad, c) {
+    const q = this.hbQueryName(r.official_name);
+    const k = this.hbKey(q);
+    const nameHit = !!k && this.hbKey(c.name) === k;
+    const oldHit = !nameHit && !!k && (c.oldNames || []).some(o => this.hbKey(o) === k);
+    const sameCity = this.hbSameCity(ad, c);
+    const samePref = !!ad && String(c.prefectureName || '') === ad.prefName;
+    const streetHit = sameCity && this.hbStreetHit(ad, c);
+    const form = this.hbFormOf(q);
+    const formHit = !!form && form === this.hbFormOf(c.name);
+    const score = (nameHit ? 4 : oldHit ? 2 : 0) + (streetHit ? 3 : sameCity ? 2 : samePref ? 1 : 0) + (formHit ? 1 : 0) - (c.closeDate ? 3 : 0);
+    return { nameHit, oldHit, sameCity, samePref, streetHit, formHit, hasAddr: !!ad, score };
+  },
+
+  // 強い一致（「強い一致だけ選ぶ」で選ぶ候補）：社名が一致し（閉鎖は除く）、番地まで同じ候補が 1 社だけ。
+  //   番地まで同じ候補が無ければ、市区町村（台帳に市区町村が無ければ都道府県）が同じ候補が 1 社だけ。台帳に住所が無ければ無し
+  hbStrong(ad, all) {
+    if (!ad) return null;
+    const ok = all.filter(x => x.m.nameHit && !x.c.closeDate);
+    const st = ok.filter(x => x.m.streetHit);
+    if (st.length) return st.length === 1 ? st[0] : null;
+    const loc = ok.filter(x => (ad.city ? x.m.sameCity : x.m.samePref));
+    return loc.length === 1 ? loc[0] : null;
+  },
+
+  async renderHojinBulk() {
+    const wrap = this.el('tmk-wrap');
+    if (!wrap || this.rows === null) return;
+    this.el('tmk-title').textContent = this.TITLES.hojin;
+    const st = this.hbState || (this.hbState = { res: {}, pick: {}, busy: false });
+    await TM_ENRICH.probe();
+    try { await this.hsLoadCity(); } catch (e) { /* 表が読めなくても社名だけで探せる（所在地の照らし合わせが無くなるだけ） */ }
+    if (this.view !== 'hojin') return;
+    const on = TM_ENRICH.available('kokuzei');
+    const all = this.hbTargets();
+    const blank = (this.rows || []).filter(r => !r.is_suspended && !r.is_test && !String(r.corporate_number || '').trim()).length;
+    const done = all.filter(r => st.res[r.company_id]).length;
+    wrap.innerHTML =
+      '<div class="sub">法人番号が空の会社に、国税庁の候補を当てます。社名で問い合わせ、本店所在地と照らして並べます。' +
+      '<b>候補は人が選んで反映します（自動では入れません）。</b></div>' +
+      (on ? '' : `<div class="alert warn">国税庁に接続できません（${this.esc(TM_ENRICH.status.kokuzei.reason)}）。接続すると探せます。</div>`) +
+      '<div class="fcard" style="margin-bottom:12px"><h4>対象</h4>' +
+        `<div class="mf" style="font-size:11.5px;margin-bottom:8px">法人番号が空の有効社 <b>${all.length}社</b>` +
+        (blank > all.length ? `（法人/個人区分が「個人」・国内/海外区分が「海外」の ${blank - all.length}社は除く）` : '') +
+        `・照会済み ${done}社。見つかりやすい会社から照会します（社名に法人格がある会社が先、空白のある社名は最後）。1 社に 1〜2 秒かかります。</div>` +
+        '<div class="tool" style="margin-bottom:0">' +
+          '<select class="inp" id="tmk-hb-limit"><option value="20">20社ずつ</option><option value="50" selected>50社ずつ</option><option value="100">100社ずつ</option></select>' +
+          `<button class="btn btn-primary" id="tmk-hb-run" ${on && !st.busy && done < all.length ? '' : 'disabled'}>🔎 候補を探す（まだの会社から）</button>` +
+          `<span class="mf" id="tmk-hb-prog" style="font-size:11.5px">${st.busy ? '照会中…' : ''}</span>` +
+        '</div></div>' +
+      '<div id="tmk-hb-result"></div>';
+    this.el('tmk-hb-run').onclick = () => this.hbRun();
+    this.hbRenderResult();
+  },
+
+  async hbRun() {
+    const st = this.hbState;
+    if (!st || st.busy) { this.toast('照会中です。終わるまでお待ちください'); return; }
+    const limit = +((this.el('tmk-hb-limit') || {}).value || 50);
+    const targets = this.hbTargets().filter(r => !st.res[r.company_id]).slice(0, limit);
+    if (!targets.length) { this.toast('まだ照会していない会社はありません'); return; }
+    st.busy = true;
+    const btn = this.el('tmk-hb-run');
+    if (btn) btn.disabled = true;
+    let n = 0;
+    try {
+      for (const r of targets) {
+        if (this.view !== 'hojin') break;   // 画面を離れたら止める（照会した分の結果は残る）
+        n++;
+        const prog = this.el('tmk-hb-prog');
+        if (prog) prog.textContent = `照会中… ${n} / ${targets.length}社`;
+        st.res[r.company_id] = await this.hbSearchOne(r);
+        if (n % 10 === 0) this.hbRenderResult();
+        await new Promise(res => setTimeout(res, this.HB_PAUSE));
+      }
+    } finally {
+      st.busy = false;
+    }
+    if (this.view === 'hojin') this.renderHojinBulk();
+  },
+
+  // 1 社ぶんの照会：社名（前方一致・旧商号も・閉鎖も）で全国。全国では多すぎて切れたとき（エラー180・関数の 200 社の上限・国税庁の続きのページ）は、
+  //   台帳の市区町村（無ければ都道府県）でも引いて足す＝同じ名前の会社が多くても、台帳の所在地の会社を取りこぼさない（1 社に最大 2 回）
+  async hbSearchOne(r) {
+    const ad = this.hbAddrOf(r);
+    const base = { name: this.hbQueryName(r.official_name), mode: '1', change: '1', close: '1' };
+    const cut = d => d.ok === false || !!d.truncated || Number(d.divideSize || 1) > 1;
+    try {
+      const d = await TM_ENRICH.searchHojin(base);
+      if (d.ok === false && d.reason !== 'too_many') return { state: d.reason === 'params' ? 'none' : 'error', message: d.message || '' };
+      let pool = d.ok === false ? [] : (d.companies || []);
+      let local = '';
+      if (cut(d) && ad) {
+        const where = !ad.city ? { pref: ad.pref }
+          : ad.city.kind === 'd' ? { pref: ad.pref, cityPrefix: ad.city.name }   // 政令市の「市」のコードは国税庁で 0 件＝都道府県で引いて市の名前で絞る
+          : { city: ad.city.code };
+        await new Promise(res => setTimeout(res, this.HB_PAUSE));
+        const d2 = await TM_ENRICH.searchHojin(Object.assign({}, base, where));
+        if (d2.ok !== false) {
+          local = ad.prefName + (ad.city ? ad.city.name : '');
+          const seen = new Set(pool.map(c => c.corporateNumber));
+          pool = pool.concat((d2.companies || []).filter(c => !seen.has(c.corporateNumber)));
+        } else if (d.ok === false) {
+          return { state: d2.reason === 'too_many' ? 'many' : 'error', message: d2.message || '' };
+        }
+      }
+      if (d.ok === false && !local) return { state: 'many', message: d.message || '' };
+      const all = pool.filter(c => !c.hihyoji).map(c => ({ c, m: this.hbMatch(r, ad, c) }));
+      const strong = this.hbStrong(ad, all);
+      // 強い一致を先頭に、あとは点の高い順（同点は国税庁の並び＝存続が先・今の商号が当たるものが先のまま）
+      all.sort((a, b) => (Number(b === strong) - Number(a === strong)) || (b.m.score - a.m.score));
+      return { state: all.length ? 'ok' : 'none', total: all.length, more: cut(d), local,
+        cands: all.slice(0, this.HB_SHOW), strong: strong ? strong.c.corporateNumber : null };
+    } catch (e) {
+      return { state: 'error', message: String(e.message || e) };
+    }
+  },
+
+  hbRenderResult() {
+    const box = this.el('tmk-hb-result');
+    const st = this.hbState;
+    if (!box || !st) return;
+    const rows = this.hbTargets().filter(r => st.res[r.company_id]);
+    if (!rows.length) { box.innerHTML = ''; return; }
+    const cnt = { ok: 0, none: 0, many: 0, error: 0 };
+    rows.forEach(r => { cnt[st.res[r.company_id].state] += 1; });
+    const badge = (cls, t) => `<span class="badge ${cls}">${t}</span>`;
+    const groups = rows.map(r => {
+      const cid = r.company_id, res = st.res[cid];
+      const tera = (this.codesByCid[cid] || {}).tera || '';
+      const addr = [r.prefecture, r.address_line].filter(Boolean).join('');
+      const pick = st.pick[cid] || '';
+      const cands = res.state === 'ok' ? res.cands : [];
+      const moreN = Math.max(0, (res.total || 0) - cands.length);
+      const co = `<td class="hb-co" rowspan="${Math.max(cands.length + (moreN ? 1 : 0), 1)}">` +
+        `<div>${tera ? `<span class="mono">${this.esc(tera)}</span> ` : ''}<a href="#" data-hb-open="${this.esc(cid)}">${this.esc(r.official_name || '（社名なし）')}</a></div>` +
+        `<div class="mf">${addr ? this.esc(addr) : '（台帳に本社住所なし）'}</div>` +
+        (res.local ? `<div class="mf">（全国では多すぎるため ${this.esc(res.local)} でも照会）</div>` : '') +
+        `<div class="hb-ops"><label><input type="radio" name="hb-${this.esc(cid)}" value="" ${pick ? '' : 'checked'}> 選ばない</label>` +
+        `<button class="btn btn-sm" data-hb-win="${this.esc(cid)}">窓で探す</button></div></td>`;
+      if (!cands.length) {
+        const why = res.state === 'none' ? '候補なし（社名を変えて探すときは「窓で探す」）'
+          : res.state === 'many' ? '候補が多すぎます。「窓で探す」で所在地を絞ってください'
+          : `照会できませんでした：${this.esc(res.message || '')}`;
+        return `<tbody class="hb-grp"><tr>${co}<td colspan="6" class="mf">${why}</td></tr></tbody>`;
+      }
+      const lines = cands.map((x, i) => {
+        const c = x.c, m = x.m, num = c.corporateNumber;
+        const reg = this.hsRegistered(num);
+        const marks = [
+          m.nameHit ? badge('b-green', '社名が一致') : m.oldHit ? badge('b-amber', '旧商号が一致') : '',
+          m.streetHit ? badge('b-green', '番地まで同じ') : m.sameCity ? badge('b-green', '市区町村が同じ')
+            : m.samePref ? badge('b-slate', '都道府県が同じ') : m.hasAddr ? badge('b-amber', '所在地が違う') : '',
+          x.byWin ? badge('b-slate', '窓で選んだ') : '',
+        ].join('');
+        const state = c.closeDate ? `${badge('b-red', '閉鎖')}<div class="mf">${this.esc(c.closeDate)} ${this.esc(c.closeCauseLabel || '')}</div>` : badge('b-green', '存続');
+        const old = (c.oldNames || []).length ? `<div class="hs-old">旧商号：${c.oldNames.map(o => this.esc(o)).join('／')}</div>` : '';
+        const radio = reg
+          ? `<input type="radio" disabled title="別の会社（${this.esc(reg.official_name)}）に登録済みです">`
+          : `<input type="radio" name="hb-${this.esc(cid)}" value="${this.esc(num)}" ${pick === num ? 'checked' : ''}>`;
+        return `<tr class="${pick === num ? 'hb-on' : ''}">` + (i === 0 ? co : '') +
+          `<td class="hb-pick">${radio}</td><td class="mono">${this.esc(num)}</td>` +
+          `<td><b>${this.esc(c.name || '')}</b>${old}${reg ? `<div class="mf">登録済み：${this.esc(reg.official_name)}</div>` : ''}</td>` +
+          `<td>${this.esc(c.address || '')}</td><td>${marks}</td><td>${state}</td></tr>`;
+      }).join('');
+      const more = moreN ? `<tr><td colspan="6" class="mf">ほか ${moreN} 社${res.more ? '以上' : ''}（「窓で探す」で見られます）</td></tr>` : '';
+      return `<tbody class="hb-grp">${lines}${more}</tbody>`;
+    }).join('');
+    box.innerHTML =
+      `<div class="hs-sum"><b>照会済み ${rows.length}社</b> <span class="mf">候補あり ${cnt.ok}社・候補なし ${cnt.none}社` +
+        (cnt.many ? `・多すぎる ${cnt.many}社` : '') + (cnt.error ? `・照会できず ${cnt.error}社` : '') + '</span></div>' +
+      '<div class="tblwrap"><table class="tbl hb-tbl"><thead><tr><th>台帳の会社</th><th>選ぶ</th><th>法人番号</th><th>商号</th><th>本店所在地</th><th>一致</th><th>状態</th></tr></thead>' +
+      groups + '</table></div>' +
+      '<div class="savebar" style="margin-top:14px">' +
+        '<span id="tmk-hb-count"></span>' +
+        '<span class="mf" style="font-size:11px" title="番地まで同じ候補が 1 社だけ。番地まで同じ候補が無ければ、市区町村（台帳に市区町村が無ければ都道府県）が同じ候補が 1 社だけ。閉鎖した会社と、別の会社に登録済みの番号は選びません">' +
+          '強い一致＝社名が一致し、所在地も台帳と合う候補が 1 社だけ</span>' +
+        '<span style="flex:1"></span>' +
+        '<button class="btn" id="tmk-hb-strong">強い一致だけ選ぶ</button>' +
+        '<button class="btn" id="tmk-hb-clear">選択を外す</button>' +
+        '<button class="btn btn-primary" id="tmk-hb-apply">💾 選んだ番号を反映</button>' +
+      '</div>';
+    const upd = () => {
+      const n = this.hbTargets().filter(r => st.pick[r.company_id]).length;
+      const el = this.el('tmk-hb-count');
+      if (el) el.textContent = `${n}社を選択中`;
+    };
+    box.querySelectorAll('input[type=radio][name^="hb-"]').forEach(rb => rb.addEventListener('change', () => {
+      const cid = rb.name.slice(3);
+      if (rb.value) st.pick[cid] = rb.value; else delete st.pick[cid];
+      const grp = rb.closest('tbody');
+      if (grp) grp.querySelectorAll('tr').forEach(tr => tr.classList.toggle('hb-on', !!tr.querySelector('input[type=radio]:checked:not([value=""])')));
+      upd();
+    }));
+    box.querySelectorAll('[data-hb-open]').forEach(a => { a.onclick = e => { e.preventDefault(); this.openDetail(a.dataset.hbOpen); }; });
+    box.querySelectorAll('[data-hb-win]').forEach(b => {
+      b.onclick = () => {
+        const r = (this.rows || []).find(x => x.company_id === b.dataset.hbWin);
+        if (!r) return;
+        this.openHojinSearch({ from: 'bulk', ctx: { cid: r.company_id, name: this.hbQueryName(r.official_name),
+          pref: r.prefecture, line: r.address_line, reg: r.registered_address, current: '' } });
+      };
+    });
+    this.el('tmk-hb-strong').onclick = () => this.hbSelectStrong();
+    this.el('tmk-hb-clear').onclick = () => { st.pick = {}; this.hbRenderResult(); };
+    this.el('tmk-hb-apply').onclick = () => this.hbApply();
+    upd();
+  },
+
+  // 「強い一致だけ選ぶ」：人が押したときだけ選ぶ（反映は下見の窓で確かめてから）
+  hbSelectStrong() {
+    const st = this.hbState;
+    let n = 0;
+    this.hbTargets().forEach(r => {
+      const res = st.res[r.company_id];
+      if (!res || res.state !== 'ok' || !res.strong || this.hsRegistered(res.strong)) return;
+      st.pick[r.company_id] = res.strong;
+      n++;
+    });
+    this.hbRenderResult();
+    this.toast(n ? `${n}社に強い一致の候補を選びました。反映の前に確かめてください` : '強い一致の候補はありませんでした');
+  },
+
+  hbApply() {
+    const st = this.hbState;
+    const f = this.fieldByNo(6);   // 法人番号(13桁)
+    const label = TM_ENRICH.badgeLabel('kokuzei');
+    const errs = [], changes = [], byNum = {};
+    this.hbTargets().forEach(r => {
+      const num = st.pick[r.company_id];
+      if (!num) return;
+      const reg = this.hsRegistered(num);
+      if (reg) { errs.push(`・${r.official_name}: ${num} は ${reg.official_name} に登録済みです`); return; }
+      if (byNum[num]) { errs.push(`・${num} を 2 社（${byNum[num]}・${r.official_name}）に選んでいます`); return; }
+      byNum[num] = r.official_name;
+      changes.push({ cid: r.company_id, name: r.official_name, f, oldV: r.corporate_number || null, newV: num, src: label });
+    });
+    if (errs.length) { alert('次の選び方では反映できません。選び直してください。\n\n' + errs.join('\n')); return; }
+    if (!changes.length) { this.toast('反映する番号が選ばれていません'); return; }
+    // CSV 取込と同じ経路で入れる（下見の窓 → 適用で 1 社ずつ変更履歴に「(国税庁API)」）
+    this.showCsvPreview(changes, [], label, null, '法人番号の反映');
+  },
+
+  // 窓（一覧の「窓で探す」）で選んだ候補を、その会社の候補に加えて選んだ状態にする
+  hbAdopt(cid, c) {
+    const st = this.hbState;
+    const r = (this.rows || []).find(x => x.company_id === cid);
+    if (!st || !r || !c) return;
+    let res = st.res[cid];
+    if (!res || res.state !== 'ok') res = st.res[cid] = { state: 'ok', total: 0, more: false, local: '', cands: [], strong: null };
+    if (!res.cands.some(x => x.c.corporateNumber === c.corporateNumber)) {
+      res.cands = [{ c, m: this.hbMatch(r, this.hbAddrOf(r), c), byWin: true }].concat(res.cands);
+      res.total = Math.max(res.total || 0, res.cands.length);
+    }
+    st.pick[cid] = c.corporateNumber;
+    if (this.view === 'hojin') this.hbRenderResult();
+    this.toast(`${r.official_name} に ${c.corporateNumber} を選びました（まだ反映していません）`);
   },
 
   // Sansan名刺から採った値の「確からしさ」を人に伝える文言を組み立てる。
@@ -6050,10 +6528,14 @@ const TorihikisakiView = {
   // sourceTag: 反映経路の出所ラベル（'gBizINFO' 等）。履歴の changed_by に「(gBizINFO)」の形で残り、
   //   画面の出所バッジが「gBizINFO API」と表示する根拠になる。省略時は手動のCSV取込。
   //   unread: CSV取込で取り込めなかった値（impCSV）。変更が 0 件でも、知らせるものがあれば窓を出す（一覧と適用のボタンは出さない）
-  showCsvPreview(changes, skipped, sourceTag, unread) {
+  // doneLabel＝終わったとき・止まったときの知らせに出す作業の名前（既定「CSV取込」・法人番号の無い会社からは「法人番号の反映」）
+  showCsvPreview(changes, skipped, sourceTag, unread, doneLabel) {
     this._csvSourceTag = sourceTag || 'CSV取込';
+    this._csvDoneLabel = doneLabel || 'CSV取込';
     const ov = this.el('tmk-ov-csv');
     const body = this.el('tmk-csv-body');
+    const h3 = ov.querySelector('.dhd h3');
+    if (h3) h3.textContent = `${this._csvDoneLabel}の確認`;   // 窓の題（index.html の既定は「CSV取込の確認」）
     const nCo = new Set(changes.map(c => c.cid)).size;
     const has = changes.length > 0;
     body.innerHTML = `<div class="mf" style="font-size:12px;margin-bottom:8px">` +
@@ -6121,14 +6603,16 @@ const TorihikisakiView = {
     }
     const tail = await flush();   // 止まったときも、更新が通った会社の履歴は書く
     this.el('tmk-ov-csv').classList.remove('on');
-    if (!fail && !tail) this.toast(`${doneN}社を更新しました（CSV取込・履歴記録済み）`);
+    const doneLabel = this._csvDoneLabel || 'CSV取込';
+    if (!fail && !tail) this.toast(`${doneN}社を更新しました（${doneLabel}・履歴記録済み）`);
     else {
       const rest = cids.length - doneN;
-      alert('CSV取込に失敗しました。\n\n' + [fail, tail].filter(Boolean).join('\n') + '\n\n' +
+      alert(`${doneLabel}に失敗しました。\n\n` + [fail, tail].filter(Boolean).join('\n') + '\n\n' +
         (doneN ? `※ ${doneN}社は取り込み済みです${noHist ? '' : '（変更履歴で確認できます）'}。` + (rest ? `残りの${rest}社は取り込んでいません。` : '') : '※ 変更は反映されていません。') +
         (noHist ? '\n\n🔴 次の会社は更新済みですが、変更履歴を書けていません: ' + noHist.join('・') + '\n管理者に知らせてください。' : ''));
     }
     if (this.view === 'list') this.renderList();
+    else if (this.view === 'hojin') this.renderHojinBulk();   // 番号が入った会社は一覧から外れる
   },
 
   // ===== ⌘K コマンドパレット =====
