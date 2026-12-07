@@ -334,3 +334,22 @@ background:var(--bg);color:var(--fg);font-size:13px;line-height:1.55;font-featur
 #tab-torihikisaki .grp td.n,#tab-torihikisaki .grp th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
 #tab-torihikisaki .grp tr.grow{cursor:pointer;}
 #tab-torihikisaki .grp tr.gdet td{background:var(--muted);padding:10px 14px;}
+/* 法人番号を探す（2026-12-07・国税庁の法人番号Web-API・js/views/torihikisaki.js の openHojinSearch） */
+#tab-torihikisaki .hs-form{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+#tab-torihikisaki .hs-form #tmk-hs-name{flex:1 1 300px;min-width:220px;}
+#tab-torihikisaki .hs-chk{font-size:12px;color:var(--mf2);display:inline-flex;gap:4px;align-items:center;white-space:nowrap;}
+#tab-torihikisaki .hs-hint{font-size:11px;margin:6px 0 8px;}
+#tab-torihikisaki .hs-entry{font-size:11.5px;margin-top:6px;}
+#tab-torihikisaki .hs-sum{margin:6px 0;font-size:12.5px;}
+#tab-torihikisaki .hs-tblwrap{max-height:56vh;overflow:auto;border-radius:var(--radius-lg);}
+#tab-torihikisaki .hs-tbl{font-size:12px;}
+#tab-torihikisaki .hs-tbl th{position:sticky;top:0;z-index:1;background:var(--muted);}
+#tab-torihikisaki .hs-tbl td{white-space:normal;vertical-align:top;padding:7px 10px;}
+#tab-torihikisaki .hs-tbl td.mono{font-family:Consolas,"BIZ UDGothic",monospace;white-space:nowrap;}
+#tab-torihikisaki .hs-tbl td.hs-act{white-space:nowrap;}
+#tab-torihikisaki .hs-tbl tr.hs-closed td{background:var(--muted);color:var(--mf2);}
+#tab-torihikisaki .hs-old{font-size:11px;color:var(--amber);}
+#tab-torihikisaki .hs-credit{margin-top:10px;border-top:1px solid var(--border);padding-top:7px;font-size:10.5px;color:var(--mf);line-height:1.6;}
+#tab-torihikisaki .tmk-credit{padding:6px 24px 14px;font-size:10.5px;color:var(--mf);line-height:1.6;}
+#tab-torihikisaki .hs-tbl .badge{white-space:nowrap;}
+#tab-torihikisaki .hs-tbl a{color:var(--primary);text-decoration:underline;text-underline-offset:2px;}

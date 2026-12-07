@@ -636,6 +636,9 @@ const TorihikisakiView = {
     });
     this.el('tmk-kbd').textContent = navigator.platform.toLowerCase().includes('mac') ? '⌘ K' : 'Ctrl K';
     this.el('tmk-new').addEventListener('click', () => this.openChooser());
+    this.el('tmk-hojin-lookup').addEventListener('click', () => this.openHojinSearch({ from: 'lookup' }));
+    // 取得元の表示（国税庁の Web-API 利用規約 第6条）。国税庁の API を使う画面なので、取引先の画面の下に常に出す
+    this.el('tmk-credit').innerHTML = TM_ENRICH.CREDIT.map(s => this.esc(s)).join('<br>');
     this.el('tmk-exp').addEventListener('click', () => this.openExportChooser());
     this.el('tmk-imp').addEventListener('click', () => this.el('tmk-impf').click());
     this.el('tmk-impf').addEventListener('change', e => {
@@ -667,7 +670,9 @@ const TorihikisakiView = {
       if (!this.isActive()) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.openCmd(); return; }
       if (e.key === 'Escape') {
-        const open = panel.querySelector('.ov.on');
+        // 重なっているときは上（後ろに書かれた方＝新規登録の上に開いた「法人番号を探す」など）から閉じる
+        const opens = panel.querySelectorAll('.ov.on');
+        const open = opens[opens.length - 1];
         if (open) { open.classList.remove('on'); return; }
       }
       const cmdOv = this.el('tmk-ov-cmd');
@@ -4779,8 +4784,10 @@ const TorihikisakiView = {
       return;
     }
     if (m === 'hojin') {
-      extra.innerHTML = `<div style="display:flex;gap:8px"><input class="inp" id="tmk-hojin" maxlength="13" placeholder="法人番号（13桁）" style="flex:1"><button class="btn btn-primary" id="tmk-hojin-go">確認して進む</button></div>`;
+      extra.innerHTML = `<div style="display:flex;gap:8px"><input class="inp" id="tmk-hojin" maxlength="13" placeholder="法人番号（13桁）" style="flex:1"><button class="btn btn-primary" id="tmk-hojin-go">確認して進む</button></div>` +
+        '<div class="mf hs-entry">番号が分からないとき：<a href="#" id="tmk-hojin-find">🔎 社名で探す</a>（国税庁に問い合わせます）</div>';
       this.el('tmk-hojin-go').onclick = () => this.hojinCheck();
+      this.el('tmk-hojin-find').onclick = e => { e.preventDefault(); this.openHojinSearch({ from: 'new' }); };
       this.el('tmk-hojin').focus();
       return;
     }
@@ -4869,6 +4876,256 @@ const TorihikisakiView = {
       this.renderNewFields();
     }
     if (note) this.toast(note);
+  },
+
+  // ===== 法人番号を社名で探す（2026-12-07・経理の依頼） =====
+  // 国税庁の法人番号Web-API（関数の search_kokuzei）で候補を出し、本店所在地で見分けて選ぶ。
+  //   入口 A＝新規登録の②「社名で探す」：選ぶ → 13 桁を入れて今の hojinCheck（登録済みなら既存の会社を開く／無ければ国税庁から 9 項目）
+  //   入口 B＝一覧の上「法人番号を調べる」：登録済みなら開く／無ければ新規登録の②へ進めて同じ確認を通す
+  // 🔴文字を打つたびには問い合わせない（「探す」か Enter のときだけ）。規約が禁じる「短時間における大量アクセス」に当たらないように
+  HS_INVOICE_AUTO: 20,   // インボイスを自動で照会する社数（残りは行ごとの「照会」）
+  hsState: null,         // { from, form, last, closedOk }。窓を閉じても条件と結果を覚えておく
+  hsCity: null,          // 都道府県・市区町村の表（assets/jp_city_codes.json・総務省の団体コード）
+
+  async hsLoadCity() {
+    if (this.hsCity) return this.hsCity;
+    const res = await fetch('assets/jp_city_codes.json?v=20261207');
+    if (!res.ok) throw new Error('都道府県・市区町村の表を読めませんでした（HTTP ' + res.status + '）');
+    this.hsCity = await res.json();
+    return this.hsCity;
+  },
+
+  async openHojinSearch(opts = {}) {
+    const ov = this.el('tmk-ov-hojin');
+    const body = this.el('tmk-hojin-body');
+    if (!ov || !body) return;
+    const st = this.hsState || (this.hsState = { form: { name: '', mode: '2', pref: '', city: '', change: true, close: true }, last: null });
+    if (st.from && st.from !== (opts.from || 'lookup')) st.last = null;   // 入口が変わったら前の結果は出さない（ボタンの意味が変わるため）
+    st.from = opts.from || 'lookup';
+    st.closedOk = null;
+    const f = st.form;
+    body.innerHTML =
+      '<div class="hs-form">' +
+        `<input class="inp" id="tmk-hs-name" maxlength="150" placeholder="社名（「株式会社」は付けなくて構いません）か法人番号13桁" value="${this.esc(f.name)}" autocomplete="off">` +
+        '<select class="inp" id="tmk-hs-mode"><option value="2">部分一致</option><option value="1">前方一致</option></select>' +
+        '<select class="inp" id="tmk-hs-pref"><option value="">都道府県（すべて）</option></select>' +
+        '<select class="inp" id="tmk-hs-city" disabled><option value="">市区町村（すべて）</option></select>' +
+        `<label class="hs-chk"><input type="checkbox" id="tmk-hs-change"${f.change ? ' checked' : ''}> 旧商号でも探す</label>` +
+        `<label class="hs-chk"><input type="checkbox" id="tmk-hs-close"${f.close ? ' checked' : ''}> 閉鎖した法人も出す</label>` +
+        '<button class="btn btn-primary" id="tmk-hs-go">探す</button>' +
+      '</div>' +
+      '<div class="mf hs-hint">ひらがな・カタカナ・空白の違いは国税庁が吸収します。同じ名前の会社が多いときは、本店所在地で見分けてください。' +
+        (st.from === 'new' ? '選ぶと法人番号が入り、いつもの確認（登録済みなら既存の会社を開く）に進みます。' : '登録済みの会社は「開く」、無い会社は「新規登録へ」で登録に進めます。') + '</div>' +
+      '<div id="tmk-hs-msg"></div><div id="tmk-hs-res"></div>' +
+      `<div class="hs-credit">${TM_ENRICH.CREDIT.map(s => this.esc(s)).join('<br>')}</div>`;
+    ov.classList.add('on');
+    this.el('tmk-hs-mode').value = f.mode;
+    const nameInp = this.el('tmk-hs-name');
+    nameInp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); this.hsRun(); } });
+    this.el('tmk-hs-go').onclick = () => this.hsRun();
+    const prefSel = this.el('tmk-hs-pref');
+    prefSel.onchange = () => this.hsFillCity(prefSel.value, '');
+    nameInp.focus();
+    try {
+      const cc = await this.hsLoadCity();
+      prefSel.insertAdjacentHTML('beforeend', cc.prefs.map(([c, n]) => `<option value="${this.esc(c)}">${this.esc(n)}</option>`).join(''));
+      prefSel.value = f.pref || '';
+      this.hsFillCity(prefSel.value, f.city || '');
+    } catch (e) {
+      prefSel.disabled = true;
+      this.el('tmk-hs-msg').innerHTML = `<div class="alert warn">${this.esc(String(e.message || e))}（都道府県・市区町村で絞らずに探せます）</div>`;
+    }
+    if (st.last) this.hsRender(st.last);
+  },
+
+  // 市区町村の選択肢。政令市は「〇〇市（全区）」（都道府県で引いて市の名前で絞る）と、その下に区（区のコードで引く）
+  hsFillCity(pref, sel) {
+    const citySel = this.el('tmk-hs-city');
+    if (!citySel) return;
+    const rows = (pref && this.hsCity && this.hsCity.cities[pref]) || [];
+    citySel.innerHTML = '<option value="">市区町村（すべて）</option>' + rows.map(([c, n, k]) => (k === 'd'
+      ? `<option value="d:${this.esc(c)}:${this.esc(n)}">${this.esc(n)}（全区）</option>`
+      : `<option value="c:${this.esc(c)}">${k === 'w' ? '　' : ''}${this.esc(n)}</option>`)).join('');
+    citySel.disabled = !rows.length;
+    citySel.value = sel && [...citySel.options].some(o => o.value === sel) ? sel : '';
+  },
+
+  hsReadForm() {
+    const f = {
+      name: (this.el('tmk-hs-name').value || '').trim(),
+      mode: this.el('tmk-hs-mode').value,
+      pref: this.el('tmk-hs-pref').value,
+      city: this.el('tmk-hs-city').value,
+      change: this.el('tmk-hs-change').checked,
+      close: this.el('tmk-hs-close').checked,
+    };
+    this.hsState.form = f;
+    const p = { name: f.name, mode: f.mode, change: f.change ? '1' : '0', close: f.close ? '1' : '0' };
+    if (f.pref) p.pref = f.pref;
+    if (f.city.startsWith('c:')) p.city = f.city.slice(2);
+    else if (f.city.startsWith('d:')) p.cityPrefix = f.city.split(':').slice(2).join(':');
+    return p;
+  },
+
+  async hsRun() {
+    const p = this.hsReadForm();
+    const msg = this.el('tmk-hs-msg'), res = this.el('tmk-hs-res'), btn = this.el('tmk-hs-go');
+    this.hsState.closedOk = null;
+    if (!p.name) { msg.innerHTML = '<div class="alert warn">社名か法人番号を入れてください。</div>'; return; }
+    msg.innerHTML = '';
+    res.innerHTML = '<div class="mf" style="padding:10px 2px">国税庁に問い合わせています…</div>';
+    btn.disabled = true;
+    try {
+      const d = await TM_ENRICH.searchHojin(p);
+      if (d.ok === false) {
+        res.innerHTML = '';
+        msg.innerHTML = `<div class="alert warn">${this.esc(d.message || '探せませんでした')}</div>`;
+        return;
+      }
+      this.hsState.last = d;
+      this.hsRender(d);
+    } catch (e) {
+      res.innerHTML = '';
+      msg.innerHTML = `<div class="alert warn">国税庁への問い合わせに失敗しました: ${this.esc(String(e.message || e))}</div>`;
+    } finally {
+      btn.disabled = false;
+    }
+  },
+
+  // 台帳にこの法人番号の会社があるか（法人番号の二重登録は保存の時点で止めている）
+  hsRegistered(num) { return (this.rows || []).find(r => r.corporate_number === num) || null; },
+
+  hsRender(d) {
+    const res = this.el('tmk-hs-res');
+    if (!res) return;
+    const from = this.hsState.from;
+    const cs = d.companies || [];
+    const fmtZip = z => (/^\d{7}$/.test(z || '') ? `${z.slice(0, 3)}-${z.slice(3)}` : (z || ''));
+    const notes = [];
+    if (d.truncated) notes.push(`多いので上の ${cs.length} 社だけ出しています（全部で ${d.companyCount} 社）。都道府県・市区町村で絞ってください。`);
+    if (d.divideSize > 1) notes.push('国税庁の行が 2,000 を超えています（続きは出していません）。都道府県・市区町村で絞ってください。');
+    if (d.currentMissing) notes.push(`${d.currentMissing} 社は今の商号を引き直せていません（当たった昔の行のまま出しています。選ぶと国税庁から取り直します）。`);
+    (d.notes || []).forEach(n => notes.push(n));
+    const head = `<div class="hs-sum"><b>${cs.length ? this.esc(d.companyCount) + ' 社' : '該当なし'}</b> ` +
+      `<span class="mf">（国税庁の ${this.esc(d.count)} 行・国税庁の最終更新 ${this.esc(d.lastUpdateDate || '—')}${cs.length > 1 ? '　並び：閉鎖していない会社が先' : ''}）</span></div>` +
+      notes.map(n => `<div class="alert warn">${this.esc(n)}</div>`).join('');
+    if (!cs.length) {
+      res.innerHTML = head + '<div class="mf" style="padding:8px 2px">見つかりませんでした。部分一致にする・旧商号や閉鎖も含める・所在地の絞り込みを外す、を試してください。</div>';
+      return;
+    }
+    const rowsHtml = cs.map(c => {
+      const num = c.corporateNumber;
+      const reg = this.hsRegistered(num);
+      const closed = !!c.closeDate;
+      const tera = reg && (this.codesByCid[reg.company_id] || {}).tera;
+      const nm = c.hihyoji ? '<span class="mf">（非表示の法人＝商号・所在地は公表されていません）</span>' : `<b>${this.esc(c.name)}</b>`;
+      const old = (c.oldNames || []).length ? `<div class="hs-old">旧商号：${c.oldNames.map(x => this.esc(x)).join('／')}</div>` : '';
+      const unk = c.currentKnown === false ? '<div class="mf">（今の商号は未取得）</div>' : '';
+      const state = closed
+        ? `<span class="badge b-red">閉鎖</span><div class="mf">${this.esc(c.closeDate)} ${this.esc(c.closeCauseLabel || '')}` +
+          (c.successorCorporateNumber ? `<br>承継先 <a href="#" data-hs-num="${this.esc(c.successorCorporateNumber)}">${this.esc(c.successorCorporateNumber)}</a>` : '') + '</div>'
+        : '<span class="badge b-green">存続</span>';
+      const regHtml = reg
+        ? `<span class="badge b-slate">登録済み</span><div class="mf">${this.esc(reg.official_name)}${tera ? '（' + this.esc(tera) + '）' : ''}</div>`
+        : '<span class="mf">—</span>';
+      const pickLabel = from === 'new' ? '選ぶ' : (reg ? '開く' : '新規登録へ');
+      return `<tr class="${closed ? 'hs-closed' : ''}">` +
+        `<td class="mono">${this.esc(num)}</td>` +
+        `<td>${nm}${old}${unk}</td>` +
+        `<td>${this.esc(c.address || '')}</td>` +
+        `<td class="mono">${this.esc(fmtZip(c.postCode))}</td>` +
+        `<td>${state}</td>` +
+        `<td data-hs-inv="${this.esc(num)}"><span class="mf">—</span></td>` +
+        `<td>${regHtml}</td>` +
+        `<td class="hs-act"><button class="btn btn-sm" data-hs-copy="${this.esc(num)}" title="法人番号を写す">写す</button> ` +
+        `<button class="btn btn-sm${closed ? '' : ' btn-primary'}" data-hs-pick="${this.esc(num)}">${pickLabel}</button></td></tr>`;
+    }).join('');
+    res.innerHTML = head + '<div class="hs-tblwrap"><table class="tbl hs-tbl"><thead><tr><th>法人番号</th><th>商号</th><th>本店所在地</th><th>〒</th><th>状態</th><th>インボイス</th><th>この台帳</th><th></th></tr></thead>' +
+      `<tbody>${rowsHtml}</tbody></table></div>`;
+    res.querySelectorAll('[data-hs-pick]').forEach(b => { b.onclick = () => this.hsPick(b.dataset.hsPick); });
+    res.querySelectorAll('[data-hs-copy]').forEach(b => { b.onclick = () => this.hsCopy(b.dataset.hsCopy); });
+    res.querySelectorAll('[data-hs-num]').forEach(a => { a.onclick = e => { e.preventDefault(); this.el('tmk-hs-name').value = a.dataset.hsNum; this.hsRun(); }; });
+    // インボイス：上の HS_INVOICE_AUTO 社だけ自動で照会し、残りは行ごとに「照会」（問い合わせを増やしすぎない）
+    const nums = cs.filter(c => !c.hihyoji).map(c => c.corporateNumber);
+    nums.slice(this.HS_INVOICE_AUTO).forEach(n => {
+      const td = res.querySelector(`[data-hs-inv="${n}"]`);
+      if (!td) return;
+      td.innerHTML = '<button class="btn btn-sm">照会</button>';
+      td.querySelector('button').onclick = () => this.hsInvoice([n]);
+    });
+    this.hsInvoice(nums.slice(0, this.HS_INVOICE_AUTO));
+  },
+
+  // 同じ 13 桁に T を付けて、インボイスの登録の有無を照会する（インボイスの API は社名では探せないため）
+  async hsInvoice(nums) {
+    if (!nums.length) return;
+    const cell = n => document.querySelector(`#tmk-hs-res [data-hs-inv="${n}"]`);
+    nums.forEach(n => { const td = cell(n); if (td) td.innerHTML = '<span class="mf">照会中…</span>'; });
+    try {
+      const d = await TM_ENRICH.checkInvoices(nums.map(n => 'T' + n));
+      (d.results || []).forEach(r => {
+        const td = cell(String(r.number || '').slice(1));
+        if (!td) return;
+        const cls = r.state === 'valid' ? 'b-green'
+          : (r.state === 'expiring' || r.state === 'revoking') ? 'b-amber'
+          : (r.state === 'expired' || r.state === 'revoked') ? 'b-red' : 'b-slate';
+        const label = r.state === 'notfound' ? '登録なし' : r.state === 'error' ? '照会失敗' : r.label;
+        const tip = r.state === 'notfound' ? '公表データに無し（登録していないか、取消・失効から日が経ったもの）' : String(r.number || '');
+        td.innerHTML = `<span class="badge ${cls}" title="${this.esc(tip)}">${this.esc(label)}</span>` +
+          (r.on && r.state !== 'valid' ? `<div class="mf">${this.esc(r.on)}</div>` : '');
+      });
+    } catch (e) {
+      nums.forEach(n => { const td = cell(n); if (td) td.innerHTML = `<span class="mf" title="${this.esc(String(e.message || e))}">照会できず</span>`; });
+    }
+  },
+
+  async hsCopy(num) {
+    try {
+      await navigator.clipboard.writeText(num);
+    } catch (e) {
+      // クリップボードの API が使えないとき（http の画面など）は、選んだ文字を写す昔の方法で
+      const ta = document.createElement('textarea');
+      ta.value = num; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const done = document.execCommand('copy');
+      ta.remove();
+      if (!done) { this.toast(`写せませんでした。法人番号は ${num} です`); return; }
+    }
+    this.toast(`法人番号 ${num} を写しました`);
+  },
+
+  async hsPick(num) {
+    const st = this.hsState;
+    const c = ((st.last && st.last.companies) || []).find(x => x.corporateNumber === num);
+    // 閉鎖した法人は、確かめの一言を挟む（承継先をたどれるように）
+    if (c && c.closeDate && st.closedOk !== num) {
+      const msg = this.el('tmk-hs-msg');
+      msg.innerHTML = `<div class="alert warn"><div>⚠ この法人は <b>${this.esc(c.closeDate)}</b> に登記記録が閉鎖されています（${this.esc(c.closeCauseLabel || '事由は不明')}）。` +
+        (c.successorCorporateNumber ? `承継先の法人番号は <b>${this.esc(c.successorCorporateNumber)}</b> です。` : '') + '</div>' +
+        '<div style="display:flex;gap:6px">' +
+        (c.successorCorporateNumber ? '<button class="btn btn-sm btn-primary" id="tmk-hs-succ">承継先を探す</button>' : '') +
+        '<button class="btn btn-sm" id="tmk-hs-anyway">このまま進む</button><button class="btn btn-sm" id="tmk-hs-cancel">やめる</button></div></div>';
+      msg.scrollIntoView({ block: 'nearest' });
+      const succ = this.el('tmk-hs-succ');
+      if (succ) succ.onclick = () => { msg.innerHTML = ''; this.el('tmk-hs-name').value = c.successorCorporateNumber; this.hsRun(); };
+      this.el('tmk-hs-anyway').onclick = () => { st.closedOk = num; msg.innerHTML = ''; this.hsPick(num); };
+      this.el('tmk-hs-cancel').onclick = () => { msg.innerHTML = ''; };
+      return;
+    }
+    st.closedOk = null;
+    this.el('tmk-ov-hojin').classList.remove('on');
+    if (st.from === 'new' && this.el('tmk-hojin')) {
+      this.el('tmk-hojin').value = num;
+      await this.hojinCheck();
+      return;
+    }
+    const reg = this.hsRegistered(num);
+    if (reg) { this.openDetail(reg.company_id); return; }
+    // 調べるだけの入口から台帳に無い会社を選んだ → 新規登録の②へ進めて、いつもの確認を通す
+    this.openChooser();
+    await this.chooseMethod('hojin');
+    this.el('tmk-hojin').value = num;
+    await this.hojinCheck();
   },
 
   // Sansan名刺から採った値の「確からしさ」を人に伝える文言を組み立てる。

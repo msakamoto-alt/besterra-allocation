@@ -19,7 +19,10 @@
 //   check_invoice … 🔴インボイス登録の**失効・取消を一括チェック**。params: { numbers: ["T…"] }（最大200件・内部で10件ずつ）
 //   probe_gbiz … 🔴gBizINFO の疎通・実データ確認。params: { corporateNumber: "13桁", sample?: 0|1 }
 //   probe_kokuzei … 🔴国税庁 法人番号Web-API の疎通・実データ確認。params: { corporateNumber: "13桁", sample?: 0|1 }
-//   search_kokuzei … 国税庁 法人番号Web-API の商号検索（法人番号が分からない会社を探す）。params: { name: 商号, mode?: 1|2, close?: 0|1 }
+//   search_kokuzei … 国税庁 法人番号Web-API の商号検索（法人番号が分からない会社を探す・画面「法人番号を探す」の元）。
+//            params: { name: 商号または法人番号13桁, mode?: 2(部分一致・既定)|1(前方一致), change?: 1(旧商号も・既定)|0, close?: 1(閉鎖も・既定)|0,
+//                      pref?: 都道府県2桁, city?: 市区町村5桁, cityPrefix?: 政令市の名前（pref と一緒に）}
+//            戻り値: { ok, companies:[会社ごと・今の商号・旧商号・閉鎖], companyCount, count(国税庁の行数), … }／{ ok:false, reason, message }
 //   probe_sansan_open … 🔴Sansan Open API（APIキー1本）の疎通・実データ確認。params: { name?: 会社名, sample?: 件数 }
 //   probe_sansan … 🔴Data Hub（OAuth2）の疎通と実データの確認用（結線前の調査）。
 //            認証が通るか／会社フィードが何件返るか／実際に来る項目名は何かを返す。
@@ -52,7 +55,7 @@ const env = (k: string) => (Deno.env.get(k) || '').trim();
 // 🔴この関数の版。Secretsだけ更新して関数の再デプロイを忘れる事故が起きたため、
 //   status で版と対応アクションを返し、呼び出し側が「古い版がデプロイされている」と気づけるようにする。
 //   ※機能を足したらここも上げること。
-const FN_VERSION = '2026-09-16.1';
+const FN_VERSION = '2026-12-07.1';
 const FN_ACTIONS = ['status', 'fetch', 'check_invoice', 'probe_gbiz', 'probe_kokuzei', 'search_kokuzei', 'probe_sansan_open', 'probe_sansan',
   'probe_jpost', 'zip_to_address', 'address_to_zip'];
 
@@ -491,23 +494,151 @@ async function fetchKokuzei(params: Record<string, string>) {
   rec._lastUpdateDate = d.lastUpdateDate;
   return rec;
 }
-// 商号で検索（法人番号が分からない会社を探す・登録前の重複確認）。1ページ分（divideSize>1 なら続きがある）を返す
-async function searchKokuzei(params: Record<string, string>) {
-  const name = (params.name || '').trim();
-  if (name.length < 2) throw new Error('商号は2文字以上で指定してください');
-  const mode = params.mode === '1' ? '1' : '2';           // 既定＝部分一致
-  const close = params.close === '1' ? '1' : '0';         // 既定＝閉鎖した法人を含めない
-  const q: Record<string, string> = { name, mode, target: '1', close, change: '0' };
-  if (params.address) q.address = params.address;         // 都道府県コード(2桁) または 都道府県+市区町村コード(5桁)
-  if (params.divide) q.divide = params.divide;
-  const d = await ntaGet('name', q);
+// ===== 法人番号を社名で探す（search_kokuzei・2026-12-07 作り直し・経理の依頼） =====
+// 2026-12-07 に本番の ID で国税庁へ直接問い合わせて分かった癖に合わせる：
+//   ・半角カナ・半角英字はエラー101（全角だけを受け付ける）→ 全角に直して送る
+//   ・法人格を前に付けた社名（「株式会社〇〇」で実際は「〇〇株式会社」）や略記（（株））は 0 件 → 法人格を除いて送る
+//     （検索用の商号＝target=1 は法人格を除いて引くので、法人格が後ろの会社も前方一致で当たる）
+//   ・ひらがな・カタカナ・空白の違いは target=1 が吸収する
+//   ・mode は 2 が部分一致（0 はエラー112。仕様書第六編のエラー表の「部分一致検索（0）」は誤記らしい）
+//   ・旧商号（change=1）で当たると、昔の行（latest=0）だけが返り、今の行は返らない → 法人番号でまとめ、/4/num で今の行を引く
+//   ・政令市の「市」のコード（例 14100）は 0 件。区のコードは効く → 市は都道府県で引いて市の名前（cityName の先頭）で絞る
+//   ・件数が多すぎるとエラー180。1 回の応答は 2,000 行まで（count は行の数＝同じ会社の履歴も数える）
+const NTA_CLOSE_CAUSE: Record<string, string> = {
+  '01': '清算の結了等', '11': '合併による解散等', '21': '登記官による閉鎖', '31': 'その他の清算の結了等',
+};
+// 長いものから外す（「医療法人社団」を「医療法人」より先に）
+const NTA_CORP_FORMS = ['特定非営利活動法人', '地方独立行政法人', '独立行政法人', '国立大学法人', '一般社団法人', '一般財団法人',
+  '公益社団法人', '公益財団法人', '有限責任事業組合', '医療法人社団', '医療法人財団', '社会福祉法人', '医療法人', '学校法人', '宗教法人',
+  '株式会社', '有限会社', '合同会社', '合資会社', '合名会社'];
+// 略記。NFKC の後なので括弧は半角（㈱㈲ も NFKC で (株)(有) になる）
+const NTA_CORP_ABBR = /\((?:株|有|同|資|名|合|一社|一財|公社|公財|特非|医|社福|学|宗|独|財|社)\)/g;
+const NTA_SEARCH_MAX_COMPANIES = 200;   // 画面に返す会社の上限（多いときは絞り込みを案内する）
+const NTA_CURRENT_LOOKUP_MAX = 30;      // 今の行を引き直す会社の上限（/4/num は 10 件ずつ＝最大 3 回）
+
+// 社名を国税庁へ送れる形に直す。法人格だけ・空なら '' を返す
+function ntaQueryName(raw: string) {
+  let s = String(raw || '').normalize('NFKC');           // 半角カナ→全角・全角英数→半角・㈱→(株)
+  s = s.replace(NTA_CORP_ABBR, ' ');
+  for (const f of NTA_CORP_FORMS) s = s.split(f).join(' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  // 英数・記号は全角へ、空白は全角の空白へ（国税庁は半角を受け付けない）
+  return s.replace(/[!-~]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0xFEE0)).replace(/ /g, '　');
+}
+// 「今の商号が探した社名を含むか」を見るための緩い形（NFKC・空白なし・カタカナ→ひらがな）
+function ntaLooseKey(s: string | null | undefined) {
+  return String(s || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+    .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+// 国税庁のエラーを画面が読める形にする（落とさずに案内する）
+function ntaSearchError(e: unknown) {
+  const err = e as Error & { status?: number; body?: string };
+  const code = (String(err.body || '').match(/^\s*(\d{3}),/) || [])[1] || '';
+  if (code === '180') {
+    return { ok: false, reason: 'too_many', code, message: '候補が多すぎて、国税庁が結果を返しませんでした。都道府県・市区町村で絞るか、社名をもう少し長くしてください' };
+  }
+  if (err.status === 403) return { ok: false, reason: 'rate_limited', code, message: '国税庁が一時的に問い合わせを止めています。しばらく待ってから、もう一度お試しください' };
+  if (err.status === 404) return { ok: false, reason: 'auth', code, message: '国税庁のアプリケーションIDが無効です（NTA_APP_ID を確かめてください）' };
+  if (err.status && err.status >= 500) return { ok: false, reason: 'nta_down', code, message: '国税庁の法人番号システムで障害かメンテナンスが起きている可能性があります。時間をおいてお試しください' };
+  return { ok: false, reason: 'error', code, message: err.message || String(e) };
+}
+// 国税庁の 1 行（今の行か、当たった行）から、画面に返す 1 社分を作る
+function ntaCompany(base: NtaCorp, rows: NtaCorp[], currentKnown: boolean, qKey: string) {
+  const n = ntaNormalize(base);
+  const oldNames = [...new Set(rows.filter((r) => r.latest !== '1' && r.name && r.name !== base.name).map((r) => String(r.name)))];
+  const nameHit = !!qKey && (ntaLooseKey(base.name).includes(qKey) || ntaLooseKey(base.furigana).includes(qKey));
   return {
-    count: d.count, divideNumber: d.divideNumber, divideSize: d.divideSize, lastUpdateDate: d.lastUpdateDate,
-    items: d.corporations.map((c) => {
-      const n = ntaNormalize(c);
-      return { corporateNumber: n.corporateNumber, name: n.name, furigana: n.furigana, postCode: n.postCode, address: n.address,
-               kind: n._kindLabel, domestic: n.domestic, closeDate: n._closeDate, closeCause: n._closeCause, assignmentDate: n._assignmentDate };
-    }),
+    corporateNumber: base.corporateNumber, name: base.name, furigana: base.furigana, postCode: base.postCode, address: n.address,
+    prefectureName: base.prefectureName, cityName: base.cityName, prefectureCode: base.prefectureCode, cityCode: base.cityCode,
+    kind: n._kindLabel, domestic: n.domestic,
+    closeDate: base.closeDate, closeCause: base.closeCause, closeCauseLabel: base.closeCause ? (NTA_CLOSE_CAUSE[base.closeCause] || base.closeCause) : null,
+    successorCorporateNumber: base.successorCorporateNumber,
+    hihyoji: base.hihyoji === '1', assignmentDate: base.assignmentDate, changeDate: base.changeDate,
+    oldNames,          // 旧商号で当たった昔の商号（今の商号と違うものだけ）
+    nameHit,           // 今の商号（かフリガナ）が探した社名を含む＝false なら旧商号だけで当たった
+    currentKnown,      // false＝今の行を引き直せていない（当たった行のまま。選ぶと hojinCheck が国税庁から取り直す）
+  };
+}
+// 法人番号 13 桁が打たれたとき（承継先をたどるときなど）。社名検索と同じ形で返す
+async function searchKokuzeiByNumber(num: string) {
+  let d;
+  try { d = await ntaGet('num', { number: num, history: '0' }); } catch (e) { return ntaSearchError(e); }
+  const companies = d.corporations.map((c) => ntaCompany(c, [c], true, ''));
+  return {
+    ok: true, version: FN_VERSION, query: { number: num }, lastUpdateDate: d.lastUpdateDate,
+    count: d.corporations.length, rowCount: d.corporations.length, divideNumber: 1, divideSize: 1,
+    companyCount: companies.length, truncated: false, currentMissing: 0, notes: [] as string[], companies,
+  };
+}
+// 社名で探す。行を法人番号でまとめ、今の商号を引き直し、閉鎖していない会社を先に並べて返す
+async function searchKokuzei(params: Record<string, string>) {
+  const digits = String(params.name || '').normalize('NFKC').replace(/[\s-]/g, '');
+  if (/^\d{13}$/.test(digits)) return searchKokuzeiByNumber(digits);
+  const name = ntaQueryName(params.name || '');
+  if (!name) return { ok: false, reason: 'params', message: '社名を入れてください（「株式会社」などの法人格だけでは探せません）' };
+  if (name.replace(/　/g, '').length < 2) return { ok: false, reason: 'params', message: '社名は2文字以上で探してください' };
+  const mode = params.mode === '1' ? '1' : '2';            // 既定＝部分一致
+  const change = params.change === '0' ? '0' : '1';        // 既定＝旧商号でも探す
+  const close = params.close === '0' ? '0' : '1';          // 既定＝閉鎖した法人も出す（画面が札を付けて下に並べる）
+  const q: Record<string, string> = { name, mode, target: '1', close, change };
+  const pref = String(params.pref || '').replace(/\D/g, '');
+  const city = String(params.city || '').replace(/\D/g, '');
+  const address = /^\d{5}$/.test(city) ? city : /^\d{2}$/.test(pref) ? pref : String(params.address || '').replace(/\D/g, '');
+  if (address && !/^(\d{2}|\d{5})$/.test(address)) {
+    return { ok: false, reason: 'params', message: '所在地は都道府県2桁か市区町村5桁で指定してください' };
+  }
+  if (address) q.address = address;
+  if (params.divide) q.divide = String(params.divide).replace(/\D/g, '');
+  const cityPrefix = String(params.cityPrefix || '').trim();   // 政令市の名前（「横浜市」）。都道府県で引いたあと cityName の先頭で絞る
+
+  let d;
+  try { d = await ntaGet('name', q); } catch (e) { return ntaSearchError(e); }
+
+  // 行を法人番号でまとめる（同じ会社の履歴の行が並ぶ）
+  const groups = new Map<string, NtaCorp[]>();
+  for (const c of d.corporations) {
+    const num = c.corporateNumber || '';
+    if (!num) continue;
+    if (!groups.has(num)) groups.set(num, []);
+    groups.get(num)!.push(c);
+  }
+  // 政令市は市の名前で絞る（当たった行の所在地で見る＝国税庁の所在地の絞り込みと同じ考え方）
+  if (cityPrefix) {
+    for (const [num, rows] of [...groups]) {
+      if (!rows.some((r) => String(r.cityName || '').startsWith(cityPrefix))) groups.delete(num);
+    }
+  }
+  // 今の行（latest=1）が当たっていない会社は、/4/num で今の行を引く
+  const notes: string[] = [];
+  const need = [...groups].filter(([, rows]) => !rows.some((r) => r.latest === '1')).map(([num]) => num);
+  const lookup = need.slice(0, NTA_CURRENT_LOOKUP_MAX);
+  const current = new Map<string, NtaCorp>();
+  for (let i = 0; i < lookup.length; i += 10) {
+    try {
+      const r = await ntaGet('num', { number: lookup.slice(i, i + 10).join(','), history: '0' });
+      for (const c of r.corporations) if (c.corporateNumber) current.set(c.corporateNumber, c);
+    } catch (e) {
+      notes.push(`今の商号の引き直しに失敗しました（${lookup.length}社のうち一部）: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const qKey = ntaLooseKey(name);
+  const list = [...groups].map(([num, rows], i) => {
+    const latest = rows.find((r) => r.latest === '1') || current.get(num) || null;
+    const base = latest || rows.reduce((a, b) => (Number(b.sequenceNumber || 0) > Number(a.sequenceNumber || 0) ? b : a));
+    return { c: ntaCompany(base, rows, !!latest, qKey), i };
+  });
+  // 並び：閉鎖していない会社が先 → 今の商号が社名を含む会社が先 → 国税庁の順
+  list.sort((a, b) => (Number(!!a.c.closeDate) - Number(!!b.c.closeDate)) || (Number(!a.c.nameHit) - Number(!b.c.nameHit)) || (a.i - b.i));
+  const companies = list.map((x) => x.c);
+  return {
+    ok: true, version: FN_VERSION,
+    query: { name, mode, change, close, address: q.address || null, cityPrefix: cityPrefix || null },
+    lastUpdateDate: d.lastUpdateDate, count: d.count, rowCount: d.corporations.length,
+    divideNumber: d.divideNumber, divideSize: d.divideSize,
+    companyCount: companies.length, truncated: companies.length > NTA_SEARCH_MAX_COMPANIES,
+    currentMissing: companies.filter((c) => !c.currentKnown).length,
+    notes,
+    companies: companies.slice(0, NTA_SEARCH_MAX_COMPANIES),
   };
 }
 // 疎通・実データ調査（結線前の下見）。ID の有効性→法人番号取得→商号検索→変更履歴 の順に確かめる
@@ -536,9 +667,14 @@ async function probeKokuzei(params: Record<string, unknown>) {
   // 商号検索（取れた商号の前方一致）と変更履歴も確かめる
   let search: Record<string, unknown> = {};
   try {
-    const r = await searchKokuzei({ name: String(c.name || '').slice(0, 20), mode: '1' });
-    search = { count: r.count, divideSize: r.divideSize, first: r.items[0]?.name || null };
-    steps.push(`商号検索OK（前方一致「${String(c.name || '').slice(0, 20)}」で ${r.count}件）`);
+    const r = await searchKokuzei({ name: String(c.name || '').slice(0, 20), mode: '1', change: '0', close: '0' }) as Record<string, unknown>;
+    if (r.ok === false) {
+      search = { error: r.message, reason: r.reason };
+    } else {
+      const first = ((r.companies as Record<string, unknown>[]) || [])[0];
+      search = { count: r.count, companies: r.companyCount, divideSize: r.divideSize, first: first?.name || null };
+      steps.push(`商号検索OK（前方一致「${String(c.name || '').slice(0, 20)}」で ${r.companyCount}社）`);
+    }
   } catch (e) {
     search = { error: e instanceof Error ? e.message : String(e) };
   }

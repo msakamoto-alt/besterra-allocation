@@ -249,6 +249,42 @@ const TM_ENRICH = {
     return s;
   },
 
+  // ===== 法人番号を社名で探す（2026-12-07・経理の依頼） =====
+  // 取得元の表示（法人番号・インボイスの Web-API 利用規約 第6条の文言そのまま）。窓「法人番号を探す」と取引先の画面の下に出す
+  CREDIT: [
+    'このサービスは、国税庁法人番号システムWeb-API機能を利用して取得した情報をもとに作成しているが、サービスの内容は国税庁によって保証されたものではない。',
+    'このサービスは、適格請求書発行事業者公表システムWeb-API機能を利用して取得した情報をもとに作成しているが、サービスの内容は国税庁によって保証されたものではない。',
+  ],
+  // 関数の search_kokuzei（2026-12-07.1 以降）を呼ぶ。ok:false（多すぎる・止められた など）はそのまま返し、画面が案内を出す
+  async searchHojin(params) {
+    await this.probe();
+    if (!this.available('kokuzei')) {
+      const why = (this.status && this.status.kokuzei && this.status.kokuzei.reason) || '未接続';
+      throw new Error(`${this.PROVIDERS.kokuzei.label} は利用できません（${why}）`);
+    }
+    const res = await this.fnClient().functions.invoke(this.fnName(), { body: { action: 'search_kokuzei', params } });
+    if (res.error) throw new Error(this.readableError('kokuzei', res.error.message || String(res.error)));
+    const d = res.data || {};
+    if (d.error) throw new Error(this.readableError('kokuzei', d.error));
+    if (d.ok !== false && !Array.isArray(d.companies)) {
+      throw new Error('関数 torihikisaki-enrich が古い版です（2026-12-07.1 以降が要ります）。Supabase で貼り直してください');
+    }
+    return d;
+  },
+  // インボイスの登録の有無（T＋13桁・最大200件。関数が10件ずつ照会する）。戻り値 { ok, results:[{number, state, label, on}], errors }
+  async checkInvoices(numbers) {
+    await this.probe();
+    if (!this.available('invoice')) {
+      const why = (this.status && this.status.invoice && this.status.invoice.reason) || '未接続';
+      throw new Error(`${this.PROVIDERS.invoice.label} は利用できません（${why}）`);
+    }
+    const res = await this.fnClient().functions.invoke(this.fnName(), { body: { action: 'check_invoice', params: { numbers } } });
+    if (res.error) throw new Error(this.readableError('invoice', res.error.message || String(res.error)));
+    const d = res.data || {};
+    if (d.ok === false) throw new Error(d.message || 'インボイスの照会に失敗しました');
+    return d;
+  },
+
   // ===== 郵便番号API（〒⇄住所の入力補助） =====
   // 🔴取得した値は勝手に保存しない。呼び出し側（TorihikisakiView.wirePostalAssist）が案内を出し、人が「反映」を押したら未保存の変更に入る
   async jpostCall(action, params) {
