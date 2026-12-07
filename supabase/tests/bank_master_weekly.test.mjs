@@ -3,6 +3,7 @@
 //   引数なし = 中に持っている架空の銀行・店（6 銀行・24 店）だけで、すべての道筋を通す（どこでも動く）
 //   3 つ渡す = 本番と同じ姿（tera の取込用 CSV を入れて batch9 を流した姿）に、取得元の本物の CSV を毎週の更新で置き、
 //              何も変わらないこと・正式名が戻らないこと・書き出しが 1 バイトも変わらないことまで見る
+//   環境変数 BANK_WEEKLY_EXTRA_SQL＝本番に貼る一回きりの SQL（関数の置き換え）のパス。毎週の SQL のあとに流してから、同じ試験を通す
 //   Edge Function はこのファイルが index.ts をそのまま読む（取得元と DB を差し替えて runWeekly を通す）。
 //   CSV・SQL は経理の資料と公開の一覧から作ったもの＝ git に入れない（このファイルには架空の名前しか無い）
 import { PGlite } from '@electric-sql/pglite';
@@ -20,6 +21,7 @@ const ILOG = read('integration_log.sql');
 const HEALTH = read('integration_health.sql');
 const HEALTH_NO_CRON = HEALTH.slice(0, HEALTH.indexOf('-- ===== 5.'));
 const WEEKLY = read('bank_master_weekly.sql');
+const EXTRA = process.env.BANK_WEEKLY_EXTRA_SQL ? fs.readFileSync(process.env.BANK_WEEKLY_EXTRA_SQL, 'utf8') : '';
 const [TERA_CSV, BATCH9_SQL, SOURCE_CSV] = process.argv.slice(2);
 
 let fails = 0;
@@ -39,6 +41,7 @@ async function newDb(seed) {
   await pg.exec(HEALTH_NO_CRON);
   if (seed) await seed(pg);
   const res = await pg.exec(WEEKLY);
+  if (EXTRA) await pg.exec(EXTRA);
   return { pg, result: res[res.length - 1].rows[0] };
 }
 const one = async (pg, q, p) => (await pg.query(q, p)).rows[0];
@@ -257,6 +260,7 @@ section('C. 毎週の 1 回（前と同じ・下見だけ・反映・止める�
   ({ r } = await run('bank_data-20261104.csv', '2026-11-04', r4));
   const run4 = r.run_id;
   ok('C4 変わる店が 3（2 を超える）→ stopped・置いた一覧は残る', r.status === 'stopped' && r.reasons.some((m) => /変わる店が 3 あります（2 を超えると止める）/.test(m)) && await stagedOf(pg, run4) === r4.length, r);
+  ok('C4 知らせの「反映するなら」＝DB の決まりでは止めていないので apply だけ', r.message.includes(`／反映するなら select bank_master_weekly_apply(${run4});／`) && !r.message.includes('このままでは'), r.message);
   H = await bankHealth(pg);
   ok('C4 見張り: 止めた理由と、見る・反映する・見送る SQL', H.ok === false && /^止めました（bank_data-20261104\.csv/.test(H.detail) && /bank_master_weekly_dismiss\(/.test(H.detail), H);
   const rec = await one(pg, 'select integration_health_record() as n');
@@ -283,6 +287,7 @@ section('C. 毎週の 1 回（前と同じ・下見だけ・反映・止める�
   ({ r } = await run('bank_data-20261105.csv', '2026-11-05', r5));
   const run5 = r.run_id;
   ok('C5 銀行の新設 → stopped（どの銀行かを書く）', r.status === 'stopped' && r.reasons.some((m) => /銀行の新設・改称・廃止・復活があります（7777 テスト新銀行の新設）/.test(m)), r);
+  ok('C5 知らせの「反映するなら」＝apply だけ（銀行の変わりは中身を見れば反映できる）', r.message.includes(`／反映するなら select bank_master_weekly_apply(${run5});／`), r.message);
   ({ r } = await run('bank_data-20261106.csv', '2026-11-06', r5));
   const run6 = r.run_id;
   const sup = await one(pg, `select message, meta from integration_log where system = 'bank_master' and meta->>'status' = 'dismissed' and meta->>'run_id' = $1`, [String(run5)]);
@@ -296,12 +301,15 @@ section('C. 毎週の 1 回（前と同じ・下見だけ・反映・止める�
   // C6 基準日が古い一覧（DB の止め）→ 止める・見送る
   ({ r } = await run('bank_data-20261020.csv', '2026-10-20', r5));
   ok('C6 今の基準日より古い一覧 → stopped（DB の理由）', r.status === 'stopped' && r.reasons.some((m) => /より古いので反映しません/.test(m)), r);
+  ok('C6 知らせ: 「このままでは反映できません」・apply を勧めない（見送るだけ）', r.message.includes('／このままでは反映できません／見送るなら select bank_master_weekly_dismiss(') && !r.message.includes('bank_master_weekly_apply('), r.message);
   await pg.query(`select bank_master_weekly_dismiss($1)`, [r.run_id]);
 
   // C7 5% を超える廃止 → 止める → 一覧が欠けていないと確かめて通す
   const r7 = r5.filter((x) => !(x.bc === '0001' && ['008', '009'].includes(x.br)));
   ({ r } = await run('bank_data-20261107.csv', '2026-11-07', r7));
   ok('C7 5% を超える廃止 → stopped', r.status === 'stopped' && r.reasons.some((m) => /5% を超える/.test(m)), r);
+  ok('C7 知らせの「反映するなら」＝一覧が欠けていないことを確かめて apply(n, true)', r.message.includes(`／一覧が欠けていないことを確かめて、反映するなら select bank_master_weekly_apply(${r.run_id}, true);／`)
+    && !r.message.includes(`bank_master_weekly_apply(${r.run_id});`), r.message);
   const e7 = await errOf(pg, 'select bank_master_weekly_apply($1)', [r.run_id]);
   const a7 = await one(pg, 'select bank_master_weekly_apply($1, true) as j', [r.run_id]);
   ok('C7 そのままでは反映できない・確かめて true で通す', /5% を超える/.test(e7 || '') && a7.j['店:廃止'] === 2, { e7, a7: a7.j });
@@ -366,6 +374,29 @@ section('C. 毎週の 1 回（前と同じ・下見だけ・反映・止める�
   const e13 = await errOf(pg, `select bank_master_weekly_stage(1, '[]'::jsonb)`);
   ok('C13 毎週の更新でない取込（前に反映した一覧）には置けない・反映もできない', /毎週の更新の取込ではありません/.test(e13 || '')
     && /毎週の更新の取込ではありません/.test(await errOf(pg, 'select bank_master_weekly_apply(1)') || ''));
+}
+
+section('D. 止めた知らせの「反映するなら」＝カナが空の新しい店（12/7 と同じ止まり方）→ 置き場を補ってから反映');
+{
+  const { pg } = await newDb(seedFake);
+  await setting(pg, 'min_rows = 10, stale_days = 36500');
+  const rows = baseRows();
+  rows.push({ bc: '0001', br: '011', bank: 'テスト第一銀行', bankKana: 'ﾃｽﾄﾀﾞｲｲﾁ', name: '新しい支店', kana: '' });
+  const s = sourceOf(pg, 'bank_data-20261102.csv', '2026-11-02', toCsv(rows));
+  const r = await runWeekly(s.deps, { chunk: 7 });
+  ok('D1 カナが空の新しい店 → stopped（DB の理由）', r.status === 'stopped' && r.reasons.some((m) => m === '新しい銀行・店に、名前かカナがありません（0001-011）'), r);
+  ok('D1 知らせ: 先に置き場の名前・カナを補ってから apply・apply だけは勧めない',
+    r.message.includes(`／このままでは反映できません＝反映するなら、先に置き場（bank_master_stage・取込の番号 ${r.run_id}）の名前・カナを補ってから select bank_master_weekly_apply(${r.run_id});／`)
+    && !r.message.includes(`／反映するなら select bank_master_weekly_apply(${r.run_id});`), r.message);
+  const H = await bankHealth(pg);
+  ok('D1 見張り（画面の帯・Teams）にも同じ知らせ', H.ok === false && H.detail === r.message, H);
+  const e = await errOf(pg, 'select bank_master_weekly_apply($1)', [r.run_id]);
+  ok('D2 補う前に apply だけを流すとエラー（反映されない）', /名前かカナがありません（0001-011）/.test(e || '')
+    && (await one(pg, 'select applied_at is null as a from bank_master_run where run_id = $1', [r.run_id])).a === true, e);
+  await pg.query(`update bank_master_stage set branch_kana = 'ｱﾀﾗｼｲｼﾃﾝ' where run_id = $1 and bank_code = '0001' and branch_code = '011'`, [r.run_id]);
+  const a = await one(pg, 'select bank_master_weekly_apply($1) as j', [r.run_id]);
+  const nb = await one(pg, `select name, kana from bank_branch where bank_code = '0001' and branch_code = '011'`);
+  ok('D2 補ってから apply → 店の新設 1・名前とカナが入る・見張りは ok', a.j['店:新設'] === 1 && nb.name === '新しい支店' && nb.kana === 'ｱﾀﾗｼｲｼﾃﾝ' && (await bankHealth(pg)).ok === true, { j: a.j, nb });
 }
 
 // ======================================================================

@@ -94,7 +94,11 @@ update public.bank_master_weekly_setting set auto_apply = true where id = 1;
 
 | 帯・Teams の文 | すること |
 |---|---|
-| 止めました（bank_data-… ）：理由… | `select bank_master_preview(n);` で中身を見る → 反映するなら `select bank_master_weekly_apply(n);`（5% を超える廃止で止まったときは、一覧が欠けていないことを確かめてから `select bank_master_weekly_apply(n, true);`）／ 見送るなら `select bank_master_weekly_dismiss(n, '理由');`（同じ一覧は次の週から見ない） |
+| 止めました（bank_data-… ）：理由… | `select bank_master_preview(n);` で中身を見る → 文の「反映するなら」のとおりにする（止まり方で書き分けている・2026-12-07）／ 見送るなら `select bank_master_weekly_dismiss(n, '理由');`（同じ一覧は次の週から見ない） |
+| 　…反映するなら select bank_master_weekly_apply(n); | 変わる店が多い・銀行の新設／改称／廃止／復活で止めたとき。中身を見て、そのまま反映できる |
+| 　…一覧が欠けていないことを確かめて、反映するなら select bank_master_weekly_apply(n, true); | 5% を超える廃止で止めたとき。取得元の一覧が欠けていないことを確かめてから |
+| 　…このままでは反映できません＝反映するなら、先に置き場（bank_master_stage・取込の番号 n）の名前・カナを補ってから select bank_master_weekly_apply(n); | 新しい店・銀行の名前かカナが一覧に無いとき。`apply` だけを流すとエラーになる（何も変わらない）。置き場の行に名前・カナを入れてから反映する（例＝2026-12-07 の 2351-051・054＝Box の `自動化\銀行マスタ\weekly_run3_apply_2026-12-07.sql`） |
+| 　…このままでは反映できません | 今より古い一覧など。見送る |
 | 取得元の一覧（…）の形が違うので止めました／ページの形が変わったので止めました | 取得元のページを見る。取得元が直れば次の週に自動で読む。作りが変わったままなら ClaudeCode へ（関数の直しが要る） |
 | 毎週の確かめでエラーが出ました | 取得元に届かないなど。次の週にもう一度動く。続くなら ClaudeCode へ |
 | n 日、毎週の確かめが動いていません | `select * from cron.job where jobname = 'bank-master-weekly';`・関数のログを見る |

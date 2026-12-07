@@ -256,6 +256,7 @@ declare
   v_applied jsonb;
   v_text    text;
   v_msg     text;
+  v_how     text;
 begin
   select * into s from bank_master_weekly_setting where id = 1;
   if s.id is null then
@@ -311,14 +312,22 @@ begin
     v_status := 'applied';
   end if;
   v_text := bank_master_weekly_counts_text(coalesce(v_applied, v_counts));
+  -- 止めた知らせの「反映するなら」：DB の決まり（bank_master_problem）で止めたときは apply だけでは反映できない（エラーになる）ので、先にすることを書く（2026-12-07）
+  v_how := case
+    when v_problem is null then format('反映するなら select bank_master_weekly_apply(%s);', p_run)
+    when bank_master_problem(p_run, true) is null then format('一覧が欠けていないことを確かめて、反映するなら select bank_master_weekly_apply(%s, true);', p_run)
+    when v_problem like '新しい銀行・店に、名前かカナがありません%' then
+      format('このままでは反映できません＝反映するなら、先に置き場（bank_master_stage・取込の番号 %s）の名前・カナを補ってから select bank_master_weekly_apply(%s);', p_run, p_run)
+    else 'このままでは反映できません'
+  end;
   v_msg := case v_status
     when 'applied' then format('反映しました（%s・基準日 %s）：%s', v_run.file_name, v_run.as_of,
         case when v_text = '' then '変わった銀行・店はありません' else v_text || format('。廃止の店になった有効な会社の口座 %s 件', v_acc) end)
     when 'preview' then format('新しい一覧を置きました（%s・基準日 %s・自動の反映はまだオフ）：%s。反映するなら select bank_master_weekly_apply(%s);',
         v_run.file_name, v_run.as_of,
         case when v_text = '' then '変わる銀行・店はありません' else v_text || format('。廃止の店になる有効な会社の口座 %s 件', v_acc) end, p_run)
-    else format('止めました（%s・基準日 %s）：%s。下見＝%s。中身は select bank_master_preview(%s);／反映するなら select bank_master_weekly_apply(%s);／見送るなら select bank_master_weekly_dismiss(%s, ''理由'');',
-        v_run.file_name, v_run.as_of, array_to_string(v_reasons, '／'), coalesce(nullif(v_text, ''), '変わる銀行・店はありません'), p_run, p_run, p_run)
+    else format('止めました（%s・基準日 %s）：%s。下見＝%s。中身は select bank_master_preview(%s);／%s／見送るなら select bank_master_weekly_dismiss(%s, ''理由'');',
+        v_run.file_name, v_run.as_of, array_to_string(v_reasons, '／'), coalesce(nullif(v_text, ''), '変わる銀行・店はありません'), p_run, v_how, p_run)
   end;
 
   -- ④ 記録（動いている印もここで外れる）とお知らせ
