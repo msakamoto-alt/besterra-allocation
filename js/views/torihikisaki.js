@@ -100,6 +100,11 @@ const TorihikisakiView = {
   NEW_METHOD_LABELS: { sansan: '名刺・Sansan取込で登録', hojin: '法人番号で登録', dup: '既存社を複製して登録', quick: '名前だけ先行登録' },
 
   SYSTEM_BY_NO: { 60: 'tera', 61: 'obc_onpre', 62: 'obc_cloud', 63: 'salesforce', 64: 'new_erp', 128: 'bakuraku', 129: 'bill_one' },
+  // tera の取引先コード（4 桁）の自動採番（2026-12-09 経理の依頼）。番号は DB が振る＝assign_tera_code（supabase/tera_code_auto.sql）:
+  //   空いている一番小さい番号を振る。一度使った番号は二度と振らない（コードを直しても消しても、統合で止めた会社の番号も、台帳 tera_code_used に残る）。
+  //   tera と勘定奉行オンプレの数字だけのコードは、先頭の 0 を外した形にそろえる（0859 → 859。DB も同じ形にそろえる＝同じ番号を二重に持てない）
+  TERA_PATH: 'system_code[tera].code',
+  CODE4_SYS: { tera: 1, obc_onpre: 1 },
   SYSTEM_LABEL: { tera: 'teraServation', obc_onpre: '勘定奉行(オンプレ)', obc_cloud: '勘定奉行クラウド', salesforce: 'Salesforce', new_erp: '新ERP', bakuraku: 'バクラク', bill_one: 'Bill One',
     salesforce_test: 'Salesforce（試験の org の取引先 Id）' }, // 2026-10-21 案 B: 取引先番号（親コード・5 桁）は会社マスタの鍵（company_id）そのもの。試験の org（dev6・dev7）の Id は本物の札と混ぜない
   // システム連携状況。
@@ -518,7 +523,7 @@ const TorihikisakiView = {
     if (f.no === 53) return { kind: 'type' };
     if (f.no === 55) return { kind: 'card', note: '種別から自動で決まります（顧客・施主＝入金先／支払先系・販管費先＝支払先）' };
     const sys = this.SYSTEM_BY_NO[f.no];
-    if (sys) return { kind: 'single', path: `system_code[${sys}].code`, dtype: 'VARCHAR(20)' };
+    if (sys) return { kind: 'single', path: `system_code[${sys}].code`, dtype: 'VARCHAR(20)', norm: this.CODE4_SYS[sys] ? 'code4' : undefined };
     const pm = this.PERMIT_BY_NO[f.no];
     // #86 業種(29業種)はチェック式（般/特チップ）。パス・保存形式はsingle時代と同一
     if (pm && f.no === 86) return { kind: 'kyoka29', path: `permit_license[${pm[0]}].${pm[1]}`, dtype: f.dtype || 'VARCHAR(200)' };
@@ -853,11 +858,13 @@ const TorihikisakiView = {
     const out = {};
     if (!nq) return out;
     const put = (cid, rank, code, why) => { if (!out[cid] || rank < out[cid].rank) out[cid] = { rank, code: String(code), why: why || '' }; };
-    Object.keys(this.codesByCid).forEach(cid => { const t = this.codesByCid[cid].tera; if (t && this.norm(t) === nq) put(cid, 0, t); });
-    (this.oldCodes || []).forEach(o => { if (this.norm(o.code) === nq) put(o.company_id, 1, o.code, o.memo); });
+    const q4 = this.code4(nq);                           // 0859 と打っても 859 の会社が当たる（2026-12-09）
+    const eq = code => this.code4(this.norm(code)) === q4;
+    Object.keys(this.codesByCid).forEach(cid => { const t = this.codesByCid[cid].tera; if (t && eq(t)) put(cid, 0, t); });
+    (this.oldCodes || []).forEach(o => { if (eq(o.code)) put(o.company_id, 1, o.code, o.memo); });
     const merged = this.mergedSourcesMap();
     Object.keys(merged).forEach(cid => this.mergedOldCodes(cid, merged).forEach(m => {
-      if (this.norm(m.code) === nq) put(cid, 1, m.code, `統合で寄せた ${m.from.company_id} ${m.from.official_name || ''}`);
+      if (eq(m.code)) put(cid, 1, m.code, `統合で寄せた ${m.from.company_id} ${m.from.official_name || ''}`);
     }));
     return out;
   },
@@ -871,10 +878,11 @@ const TorihikisakiView = {
   },
   /** その番号を今のコード・旧コードに持つ会社（skipId＝直している行）。無ければ null */
   codeOwner(code, skipId) {
-    const n = this.norm(code);
-    const cid = Object.keys(this.codesByCid).find(c => ['tera', 'obc_onpre'].some(s => this.codesByCid[c][s] && this.norm(this.codesByCid[c][s]) === n));
+    const n = this.code4(this.norm(code));               // 0034 と 34 は同じ番号（2026-12-09）
+    const eq = x => this.code4(this.norm(x)) === n;
+    const cid = Object.keys(this.codesByCid).find(c => ['tera', 'obc_onpre'].some(s => this.codesByCid[c][s] && eq(this.codesByCid[c][s])));
     if (cid) return { kind: '今のコード', row: this.rowById(cid), cid };
-    const o = (this.oldCodes || []).find(x => this.norm(x.code) === n && x.old_code_id !== skipId);
+    const o = (this.oldCodes || []).find(x => eq(x.code) && x.old_code_id !== skipId);
     return o ? { kind: '旧コード', row: this.rowById(o.company_id), cid: o.company_id } : null;
   },
 
@@ -1182,6 +1190,7 @@ const TorihikisakiView = {
     let t = String(s == null ? '' : s).trim();
     if (t === '') return null;
     if (norm === 'cid' && /^\d{1,5}$/.test(t)) t = t.padStart(5, '0');   // 取引先番号は 5 桁ゼロ埋め（試験の帯は先頭 0）
+    if (norm === 'code4') t = this.code4(t);   // tera・勘定奉行オンプレのコードは、先頭の 0 を外した形にそろえる（2026-12-09）
     if (dt.startsWith('BOOLEAN')) return t === 'true' || t === 'はい';
     if (/^(BIGINT|INTEGER|SMALLINT)/.test(dt)) {
       const n = Number(t.replace(/,/g, ''));
@@ -1195,6 +1204,14 @@ const TorihikisakiView = {
     return t;
   },
   normIn(f, s) { return this.normInDt(f.dtype, s); },
+  /** tera・勘定奉行オンプレのコードの形（2026-12-09）: 数字だけ（全角も可）で 0〜9999 なら、先頭の 0 を外す（0859 → 859）。ほか（X0001・5 桁以上）は打ったまま。
+   *  DB も同じ決まりでそろえる（supabase/tera_code_auto.sql の tera_code_no） */
+  code4(s) {
+    const raw = String(s === null || s === undefined ? '' : s).trim();
+    const t = raw.normalize('NFKC').trim();
+    return /^0*\d{1,4}$/.test(t) ? String(Number(t)) : raw;
+  },
+  isCode4Path(path) { const p = this.parsePath(path); return !!(p && p.table === 'system_code' && this.CODE4_SYS[p.keyVal] && p.column === 'code'); },
 
   inputErrorDt(dtype, s) {
     const dt = (dtype || '').toUpperCase();
@@ -1267,6 +1284,7 @@ const TorihikisakiView = {
     if (/\(国税庁|\(invoice/i.test(s)) return ['api', '国税庁API'];
     if (/\(AIの点検\)/.test(s)) return ['api', 'AIの点検'];   // AIの点検の［案を入れる］→ 経理が保存（2026-11-02）
     if (/\(自動判定\)/.test(s)) return ['auto', '自動判定'];
+    if (/\(自動採番\)/.test(s)) return ['auto', '自動採番'];   // tera の取引先コードを DB が振った（assign_tera_code・2026-12-09）
     if (/Pleasanter/i.test(s)) return ['pleasanter', 'Pleasanter'];   // 新規取引会社一覧（Pleasanter）からの取込（2026-09-08）
     if (/migration/i.test(s)) return ['mig', '移行'];
     if (/一括/.test(s)) return ['auto', '一括処理'];   // 「坂本(表記統一・一括)」等＝スクリプトによる一括反映（2026-09-09・手入力と区別）
@@ -1489,6 +1507,7 @@ const TorihikisakiView = {
     }
     if (plan.kind === 'card') return this.roInput(api.val(f)) + `<div class="mf subnote">${this.esc(plan.note)}</div>`;
     if (plan.kind === 'single') {
+      if (f.no === 60 && this.isNew) return this.teraNewHtml(plan, api);   // 新規登録の tera の取引先コード＝「空いている番号を自動で振る」（既定はオン・2026-12-09）
       const off = this.linkedOff(f, api);
       const inp = this.inputByDtype(plan.path, plan.dtype, api.get(plan.path),
         plan.options ? { options: plan.options, optionLabels: plan.optionLabels } : null, off);
@@ -1538,7 +1557,7 @@ const TorihikisakiView = {
     fields.forEach(f => { if (!blocks.includes(f.block)) blocks.push(f.block); });
     const inputFor = f => {
       const [sc, sl] = api.srcOf(f);
-      return `<div class="row">${this.fieldControl(f, api)}<span class="src ${sc}" data-src="${this.esc(f.col)}">${sl}</span></div>`;
+      return `<div class="row">${this.fieldControl(f, api)}<span class="src ${sc}" data-src="${this.esc(f.col)}" data-fno="${f.no}">${sl}</span></div>`;
     };
     // 項目名の横は 必須マークのみ。設計上の「入力元→配布先」タグ(ioPill)は撤去
     //（実際の出所は値の右のバッジが示す。二重表示は混乱の元＝坂本さん指示で整理）
@@ -1557,14 +1576,14 @@ const TorihikisakiView = {
           const [sc, sl] = api.srcOf(f);
           return `<tr><td class="lbl"><span class="no">${f.no}</span>${this.esc(f.name)}${f.must === '必須' ? ' <span style="color:var(--accent)">*</span>' : ''}</td>` +
             `<td>${this.fieldControl(f, api)}</td>` +
-            `<td class="sc"><span class="src ${sc}" data-src="${this.esc(f.col)}">${sl}</span></td></tr>`;
+            `<td class="sc"><span class="src ${sc}" data-src="${this.esc(f.col)}" data-fno="${f.no}">${sl}</span></td></tr>`;
         }).join('') + '</tbody></table></div>';
     } else if (this.fmt === 'フォーカス') {
       if (this.fmtFocus >= fields.length) this.fmtFocus = fields.length - 1;
       if (this.fmtFocus < 0) this.fmtFocus = 0;
       const f = fields[this.fmtFocus];
       const [sc, sl] = api.srcOf(f);
-      html += `<div class="focus"><div class="fno">${this.esc(f.block)}</div><div class="flabel">${this.esc(f.name)}${f.must === '必須' ? ' <span style="color:var(--accent)">*</span>' : ''} <span class="src ${sc}" data-src="${this.esc(f.col)}" style="vertical-align:middle">${sl}</span></div>` +
+      html += `<div class="focus"><div class="fno">${this.esc(f.block)}</div><div class="flabel">${this.esc(f.name)}${f.must === '必須' ? ' <span style="color:var(--accent)">*</span>' : ''} <span class="src ${sc}" data-src="${this.esc(f.col)}" data-fno="${f.no}" style="vertical-align:middle">${sl}</span></div>` +
         this.fieldControl(f, api) +
         `<div class="navr"><button class="btn" id="tmk-fprev" ${this.fmtFocus === 0 ? 'disabled' : ''}>← 前</button><span class="prog">${this.fmtFocus + 1} / ${fields.length}</span><button class="btn btn-primary" id="tmk-fnext">${this.fmtFocus === fields.length - 1 ? '完了' : '次 →'}</button></div>` +
         '<div class="mf" style="font-size:11px;margin-top:8px">Enterで次へ。1項目ずつ集中して入力できます。</div></div>';
@@ -1707,12 +1726,81 @@ const TorihikisakiView = {
     };
   },
 
+  // ===== tera の取引先コード（4 桁）を自動で振る（2026-12-09 経理の依頼）=====
+  //   きっかけ: 経理は Excel の一覧を見て 4 桁を決めていた。Excel をやめると、新しい会社のコードが決められない。
+  //   番号を選ぶのは DB（assign_tera_code）＝空いている一番小さい番号。一度使った番号・統合で止めた会社の番号は二度と振らない。
+  //   新規登録: #60 の欄の横の「空いている番号を自動で振る」（既定はオン）。登録のときに振る＝やめた登録で番号を使わない。
+  //            外すと欄に番号を入れられる（tera にもうある番号を使うとき）。空のままなら、今までどおりコードなしで登録する。
+  //   会社の詳細: コードが空の会社（試験・停止中を除く）の欄の横に「空いている番号を振る」。押して確かめてから振る。
+  teraAutoOn() { return this.newTeraAuto !== false; },
+  teraNewHtml(plan, api) {
+    const on = this.teraAutoOn();
+    return '<div class="fctl"><div class="terarow">' + this.inputByDtype(plan.path, plan.dtype, on ? '' : api.get(plan.path), null, on) +
+      `<label class="ck"><input type="checkbox" id="tmk-tera-auto"${on ? ' checked' : ''}>空いている番号を自動で振る</label></div></div>`;
+  },
+  wireTeraAssist(host, ownerOf, api, refreshBadge) {
+    const el = host.querySelector(`[data-path="${CSS.escape(this.TERA_PATH)}"]`);
+    const f = ownerOf[this.TERA_PATH];
+    if (!el || !f) return;
+    if (this.isNew) {
+      const cb = host.querySelector('#tmk-tera-auto');
+      if (!cb) return;
+      const sync = () => {
+        const on = cb.checked;
+        this.newTeraAuto = on;
+        el.disabled = on;
+        el.placeholder = on ? '登録のときに自動で入ります' : 'tera にある番号を入れます';
+        if (on && String(api.get(this.TERA_PATH) || '') !== '') api.set(f, this.TERA_PATH, '');   // 自動で振る間は、打ってあった番号を使わない
+        if (on) el.value = '';
+        refreshBadge(f);
+      };
+      cb.addEventListener('change', () => { sync(); if (!cb.checked) el.focus(); });
+      sync();
+      return;
+    }
+    if (!this.detail || el.disabled) return;
+    const c = this.detail.company;
+    if (c.is_test || c.is_suspended || (this.detail.system_code || []).some(r => r.system === 'tera' && r.code)) return;
+    let box = el.parentElement.querySelector('.teraassist');
+    if (!box) { box = document.createElement('div'); box.className = 'mf subnote teraassist'; el.parentElement.appendChild(box); }
+    box.innerHTML = '<a href="#" data-tera-assign>空いている番号を振る</a>';
+    box.querySelector('[data-tera-assign]').onclick = e => { e.preventDefault(); this.assignTeraCode(); };
+  },
+  /** assign_tera_code を呼ぶ。{ code, assigned } か { error } を返す（関数がまだ入っていない DB では、分かる言葉にする） */
+  async callAssignTera(cid) {
+    try {
+      const res = await this.getClient().rpc('assign_tera_code', { p_company_id: cid, p_actor: this.whoAmI() });
+      if (res.error) {
+        const m = String(res.error.message || res.error);
+        return { error: /PGRST202|Could not find the function|schema cache/i.test(`${res.error.code || ''} ${m}`) ? '自動で振る仕組み（tera_code_auto.sql）が、この DB にまだ入っていません' : m };
+      }
+      const d = res.data || {};
+      if (!d.code) return { error: '番号が返ってきませんでした' };
+      return { code: String(d.code), assigned: !!d.assigned };
+    } catch (e) { return { error: String(e.message || e) }; }
+  },
+  /** 会社の詳細の「空いている番号を振る」。DB が今のコード（tera）と変更履歴に書く。振った番号は、あとで消しても空き番には戻らない */
+  async assignTeraCode() {
+    if (this.busy || !this.detail) return;
+    const c = this.detail.company;
+    const cid = c.company_id;
+    if (Object.keys(this.pending).some(k => !this.autoPaths[k])) { alert('未保存の変更があります。先に「保存」か「破棄」をしてから押してください。'); return; }
+    if (!confirm(`「${c.official_name}」に、tera の取引先コードを振ります。\n\n空いている一番小さい番号が入ります。振った番号は、あとで消しても空き番には戻りません。よろしいですか？`)) return;
+    this.busy = true;
+    const r = await this.callAssignTera(cid);
+    this.busy = false;
+    if (r.error) { alert('取引先コードを振れませんでした: ' + r.error); return; }
+    (this.codesByCid[cid] = this.codesByCid[cid] || {}).tera = r.code;
+    this.toast(r.assigned ? `取引先コード ${r.code} を振りました` : `取引先コードは ${r.code} です（もう入っていました）`);
+    await this.openDetail(cid, { keepPending: true });
+  },
+
   // 入力欄の配線（パス方式）。data-path=編集値・data-gen=自動生成・data-tmk-type=種別チェック
   wireFieldInputs(host, fields, api) {
     const ownerOf = {};
     fields.forEach(f => this.fieldPaths(f).forEach(p => { ownerOf[p] = f; }));
     const refreshBadge = f => {
-      const badge = host.querySelector(`.src[data-src="${CSS.escape(f.col)}"]`);
+      const badge = host.querySelector(`.src[data-fno="${f.no}"]`);   // 項目の番号で探す（各システムのコードの 7 項目は列の名前が同じ＝列の名前で探すと先頭の札に当たる・2026-12-09）
       if (badge) { const [sc, sl] = api.srcOf(f); badge.className = 'src ' + sc; badge.textContent = sl; }
     };
     // 連動グレーアウトの反映。再描画せずDOMだけ触る（入力中のフォーカスを奪わないため）
@@ -1755,6 +1843,8 @@ const TorihikisakiView = {
       };
       inp.addEventListener('input', handler);
       if (inp.dataset.amt) inp.addEventListener('blur', () => { inp.value = this.amtFmt(inp.value); });
+      // tera・勘定奉行オンプレのコード＝欄を離れたときに、先頭の 0 を外した形を見せる（0859 → 859・2026-12-09）
+      if (this.isCode4Path(inp.dataset.path)) inp.addEventListener('blur', () => { const t = this.code4(inp.value); if (t !== inp.value) { inp.value = t; handler(); } });
       if (inp.tagName === 'SELECT') inp.addEventListener('change', handler);
       if (this.fmt === 'Excel風グリッド') inp.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1767,6 +1857,7 @@ const TorihikisakiView = {
     });
     this.wirePostalAssist(host, ownerOf, api, refreshBadge);   // 〒⇄住所の入力補助（郵便番号API）
     this.wireHojinAssist(host, ownerOf, api, refreshBadge);    // 法人番号の欄の横の「社名で探す」（入口 C・国税庁）
+    this.wireTeraAssist(host, ownerOf, api, refreshBadge);     // tera の取引先コードを自動で振る（新規登録のチェック・会社の詳細の「空いている番号を振る」）
     // 自動生成: 半角カナ=全角カナから機械変換（99.2%一致を実測済み）・半角社名=正式社名から候補
     host.querySelectorAll('[data-gen]').forEach(btn => {
       btn.onclick = () => {
@@ -2309,7 +2400,7 @@ const TorihikisakiView = {
       const plan = this.editPlan(f);
       if (!plan) continue;
       if (plan.kind === 'type' && path === this.MAIN_TYPE_PATH) return { f, dtype: 'VARCHAR(20)', label: '種別のメイン' };
-      if ((plan.kind === 'single' || plan.kind === 'kyoka29' || plan.kind === 'area47') && plan.path === path) return { f, dtype: plan.dtype, label: f.name };
+      if ((plan.kind === 'single' || plan.kind === 'kyoka29' || plan.kind === 'area47') && plan.path === path) return { f, dtype: plan.dtype, label: f.name, norm: plan.norm };
       if (plan.kind === 'multi') {
         const s = plan.subs.find(x => x.path === path);
         if (s) return { f, dtype: s.dtype, label: `${f.name}（${s.label}）`, norm: s.norm };
@@ -3862,7 +3953,7 @@ const TorihikisakiView = {
     }
     if (table === 'document' && vals.file_url && !/^https?:\/\//.test(vals.file_url)) errs.push('・URLは https:// で始まるBox共有リンクを入れてください');
     if (table === 'company_old_code' && vals.code) {
-      vals.code = String(vals.code).normalize('NFKC').trim();
+      vals.code = this.code4(String(vals.code).normalize('NFKC').trim());   // 数字だけの旧コードも、先頭の 0 を外した形にそろえる（DB も同じ・2026-12-09）
       const own = this.codeOwner(vals.code, cur ? cur.old_code_id : null);
       if (own) errs.push(`・${vals.code} は ${own.cid} ${(own.row || {}).official_name || ''} の${own.kind}です` +
         (own.row && own.row.suspend_merged_into ? '（統合で寄せた会社のコードは、寄せた先に自動で並びます）' : ''));
@@ -4837,6 +4928,7 @@ const TorihikisakiView = {
       extra.innerHTML = `<div style="border-top:1px solid var(--border);padding-top:10px">
         <input class="inp" id="tmk-qname" maxlength="200" placeholder="正式社名（必須）" style="width:100%">
         <div class="typechips" style="margin-top:8px">${TM_META.TYPES.map(t => `<button class="tc" data-qt="${this.esc(t)}">${this.esc(t)}</button>`).join('')}</div>
+        <label class="ck"><input type="checkbox" id="tmk-qtera" checked>tera の取引先コードも、空いている番号を自動で振る</label>
         <button class="btn btn-primary" id="tmk-qsave" style="margin-top:4px">下書きで登録</button></div>`;
       extra.querySelectorAll('[data-qt]').forEach(b => b.onclick = () => b.classList.toggle('on'));
       this.el('tmk-qsave').onclick = () => this.quickSave();
@@ -5687,8 +5779,9 @@ const TorihikisakiView = {
     const name = (this.el('tmk-qname') || {}).value || '';
     if (!name.trim()) { alert('正式社名は必須です。'); return; }
     const types = [...document.querySelectorAll('#tmk-chooser-extra .tc.on')].map(b => b.dataset.qt);
+    const qt = this.el('tmk-qtera');   // tera の取引先コードも自動で振る（既定はオン・2026-12-09）
     this.el('tmk-ov-chooser').classList.remove('on');
-    await this.insertCompany({ official_name: name.trim() }, types, 'quick', {});
+    await this.insertCompany({ official_name: name.trim() }, types, 'quick', {}, [], { teraAuto: !qt || qt.checked });
   },
 
   startDup() {
@@ -5729,6 +5822,7 @@ const TorihikisakiView = {
     this.newTypes = (types || []).slice();
     this.newVals = {};
     this.autoNew = {};
+    this.newTeraAuto = true;   // tera の取引先コードは、登録のときに自動で振る（#60 の欄の横のチェックで外せる・2026-12-09）
     // プレフィル（法人番号・複製値）を入力値として持つ
     Object.keys(prefillCols || {}).forEach(col => { this.newVals[col] = String(prefillCols[col]); });
     Object.keys(dupSeed || {}).forEach(col => {
@@ -5834,6 +5928,7 @@ const TorihikisakiView = {
         if (f.approval) return ['lock', '🔒承認'];
         if (f.no === 1) return ['code', 'コード'];
         if (f.no === 53) return this.newTypes.length ? ['edit', '手入力'] : ['none', '—'];
+        if (f.no === 60 && this.teraAutoOn()) return ['auto', '自動採番'];   // 登録のときに DB が振る（2026-12-09）
         const paths = this.fieldPaths(f);
         const filled = paths.filter(p => this.newVals[p] !== undefined && String(this.newVals[p]).trim() !== '');
         if (!filled.length) return ['none', '—'];
@@ -5922,17 +6017,21 @@ const TorihikisakiView = {
       const dup = (this.rows || []).find(r => r.corporate_number === coVals.corporate_number);
       if (dup) { alert(`この法人番号は登録済みです：${dup.official_name}\n二重登録はできません。`); return; }
     }
-    if (!confirm(`「${coVals.official_name}」を申請中として登録します。\n\n取引先番号（親コード・5 桁）がハブで採番され、本人以外の admin/accounting の承認で正式登録になります。よろしいですか？`)) return;
+    // tera の取引先コードを自動で振るとき（既定）は、欄に残っていた番号を使わない（2026-12-09）
+    const teraAuto = this.teraAutoOn();
+    if (teraAuto) { const i = keyedRows.findIndex(g => g.table === 'system_code' && g.keyVal === 'tera'); if (i >= 0) keyedRows.splice(i, 1); }
+    if (!confirm(`「${coVals.official_name}」を申請中として登録します。\n\n取引先番号（親コード・5 桁）${teraAuto ? 'と tera の取引先コード（4 桁）' : ''}がハブで採番され、本人以外の admin/accounting の承認で正式登録になります。よろしいですか？`)) return;
     this.busy = true;
     const btn = this.el('tmk-nsave');
     if (btn) { btn.disabled = true; btn.textContent = '登録中…'; }
-    const cid = await this.insertCompany(coVals, this.newTypes, this.newMethod, subTables, keyedRows);
+    const cid = await this.insertCompany(coVals, this.newTypes, this.newMethod, subTables, keyedRows, { teraAuto });
     this.busy = false;
     if (cid === null && btn) { btn.disabled = false; btn.textContent = '💾 申請中として登録'; }
   },
 
   // 新規登録の書込本体（quick とフル・フォームの共通経路・採番リトライ付き）
-  async insertCompany(coVals, typeLabels, method, subTables, keyedRows) {
+  //   opt.teraAuto＝tera の取引先コード（4 桁）も DB が振る（2026-12-09）。人が番号を入れて登録したときは振らない
+  async insertCompany(coVals, typeLabels, method, subTables, keyedRows, opt) {
     const who = this.whoAmI();
     const sb = this.getClient();
     const typeCodes = typeLabels.map(l => Object.keys(TM_META.TYPE_CODES).find(c => TM_META.TYPE_CODES[c] === l)).filter(Boolean);
@@ -5966,6 +6065,7 @@ const TorihikisakiView = {
       }
     }
     // キー付きテーブル（各システムコード・許認可）
+    let teraTyped = false;   // 人が入れた tera のコードが入ったか
     for (const g of keyedRows || []) {
       const row = Object.assign({ company_id: cid }, g.patch);
       row[g.keyCol] = g.keyVal;
@@ -5974,7 +6074,7 @@ const TorihikisakiView = {
       if (r.error) {
         warn.push(`${g.table}: ` + (/duplicate|23505/i.test(r.error.message || '')
           ? `コードが他社と重複しています（${this.SYSTEM_LABEL[g.keyVal] || g.keyVal}）` : r.error.message));
-      }
+      } else if (g.table === 'system_code' && g.keyVal === 'tera') teraTyped = true;
     }
     const histRows = [{
       company_id: cid, table_name: 'company', column_name: '(新規作成)',
@@ -5995,6 +6095,14 @@ const TorihikisakiView = {
     });
     const rh = await sb.from('company_history').insert(histRows);
     if (rh.error) warn.push('履歴: ' + rh.error.message);
+    // tera の取引先コード（4 桁）を DB が振る（2026-12-09）。履歴は DB が書く＝「(新規作成)」の行のあとに並ぶように、ここで呼ぶ。
+    //   振れなかったときは、登録はそのままにして知らせる（会社の画面の「空いている番号を振る」で振り直せる）
+    let teraCode = null;
+    if (opt && opt.teraAuto && !teraTyped) {
+      const a = await this.callAssignTera(cid);
+      if (a.error) warn.push('tera の取引先コード: ' + a.error + '（会社の画面の「空いている番号を振る」で振れます）');
+      else teraCode = a.code;
+    }
     if (warn.length) alert('登録は完了しましたが、一部の保存に失敗しました:\n' + warn.join('\n'));
 
     // 一覧キャッシュへ反映（company 全列キャッシュに合わせる）
@@ -6005,6 +6113,7 @@ const TorihikisakiView = {
       (keyedRows || []).filter(g => g.table === 'system_code' && g.patch.code).forEach(g => {
         (this.codesByCid[cid] = this.codesByCid[cid] || {})[g.keyVal] = g.patch.code;
       });
+      if (teraCode) (this.codesByCid[cid] = this.codesByCid[cid] || {}).tera = teraCode;
     }
     this.isNew = false;
     this.newMethod = null;
@@ -6013,7 +6122,7 @@ const TorihikisakiView = {
     this.newVals = {};
     this.autoNew = {};
     this.newTypes = [];
-    this.toast(`登録しました（取引先番号 ${cid}・申請中）`);
+    this.toast(`登録しました（取引先番号 ${cid}${teraCode ? '・取引先コード ' + teraCode : ''}・申請中）`);
     await this.openDetail(cid);
     return cid;
   },

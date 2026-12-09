@@ -365,3 +365,9 @@ background:var(--bg);color:var(--fg);font-size:13px;line-height:1.55;font-featur
 #tab-torihikisaki .hb-tbl tr.hb-on td:not(.hb-co){background:var(--accent-bg);}
 #tab-torihikisaki .hb-tbl a{color:var(--primary);text-decoration:underline;text-underline-offset:2px;}
 #tab-torihikisaki .hojinassist a{color:var(--primary);}
+/* tera の取引先コードを自動で振る（2026-12-09）: 新規登録の「空いている番号を自動で振る」・会社の詳細の「空いている番号を振る」 */
+#tab-torihikisaki .terarow{display:flex;gap:10px;align-items:center;}
+#tab-torihikisaki .terarow .ck{display:flex;align-items:center;gap:6px;flex:none;margin:0;padding:0;font-size:12px;font-weight:400;color:var(--fg);white-space:nowrap;cursor:pointer;}
+#tab-torihikisaki .terarow .ck input[type=checkbox]{flex:none;width:15px;height:15px;min-width:15px;padding:0;margin:0;border:none;background:none;box-shadow:none;accent-color:var(--primary);cursor:inherit;}
+#tab-torihikisaki .teraassist{white-space:nowrap;}
+#tab-torihikisaki .teraassist a{color:var(--primary);}
