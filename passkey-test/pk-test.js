@@ -15,6 +15,7 @@
   var CFG_KEY = 'pk-phone-test-config';
   var LOG_KEY = 'pk-phone-test-log';
   var TIMEOUT_MS = 120000;
+  var PAGE_VER = '2';   // 12/09 に直した版（端末の印を 2 通りで読む）
   // 端末・ブラウザの「できること」のうち、見るのはこの 5 つ（短い名前で残す）
   var CAP_KEYS = {
     passkeyPlatformAuthenticator: 'ppa', userVerifyingPlatformAuthenticator: 'uvpa',
@@ -28,7 +29,8 @@
 
   var S = { cfg: null, sb: null, log: [], obs: {}, memo: '', probe: {}, persist: true };
   var NET = [];
-  var CRED = { reg: null, login: null };
+  var CRED = { reg: null, login: null };   // navigator.credentials を包んで読んだ印
+  var SENT = { reg: null, login: null };   // サーバーへ送る中身から読んだ印
 
   function $(id) { return document.getElementById(id); }
   function show(id, on) { var e = $(id); if (e) e.hidden = !on; }
@@ -54,38 +56,117 @@
     var h = hex(ad.subarray(37, 53));
     return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
   }
+  function readAuthData(ad, o) {
+    if (!ad || ad.length <= 32) return;
+    o.f = flagsOf(ad[32]);
+    var a = aaguidOf(ad);
+    if (a) o.aaguid = a;
+  }
   function noteCredential(kind, cred) {
-    var o = {};
-    try {
-      if (cred.authenticatorAttachment) o.att = cred.authenticatorAttachment;
-      var r = cred.response, ad = null;
-      if (kind === 'reg') {
-        if (r.getTransports) o.tr = (r.getTransports() || []).join(',');
-        if (r.getAuthenticatorData) ad = new Uint8Array(r.getAuthenticatorData());
-      } else if (r.authenticatorData) {
-        ad = new Uint8Array(r.authenticatorData);
-      }
-      if (ad && ad.length > 32) {
-        o.f = flagsOf(ad[32]);
-        var a = aaguidOf(ad);
-        if (a) o.aaguid = a;
-      }
-    } catch (e) {
-      o.f = '（読めませんでした）';
+    var o = {}, bad = [], r = null, ad = null;
+    function step(tag, fn) { try { fn(); } catch (e) { bad.push(tag + ':' + ((e && e.name) || 'Error')); } }
+    step('att', function () { if (cred.authenticatorAttachment) o.att = cred.authenticatorAttachment; });
+    step('res', function () { r = cred.response; });
+    if (r && kind === 'reg') {
+      step('tr', function () { if (r.getTransports) o.tr = (r.getTransports() || []).join(','); });
+      step('ad', function () { if (r.getAuthenticatorData) ad = new Uint8Array(r.getAuthenticatorData()); });
+    } else if (r) {
+      step('ad', function () { if (r.authenticatorData) ad = new Uint8Array(r.authenticatorData); });
     }
+    step('f', function () { readAuthData(ad, o); });
+    if (bad.length) o.herr = bad.join(',');
     CRED[kind] = o;
   }
-  (function hookCredentials() {
-    var cc = navigator.credentials;
-    if (!cc || !cc.create || !cc.get) return;
-    var create = cc.create.bind(cc), get = cc.get.bind(cc);
+  // ---- もう 1 つの読み方：登録・ログインの確かめとしてサーバーへ送る中身から、同じ印を読む
+  //      （読むのは、認証器の型・伝わり方・印の 1 バイト・AAGUID だけ。鍵・署名・ID は読まない。残さない）
+  function b64uBytes(s) {
+    s = String(s).replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function authDataIn(att) {
+    // 登録の証明（CBOR）の中の「authData」という名前の、すぐ後ろのバイト列
+    var key = [0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61];
+    for (var i = 0; i + key.length + 3 < att.length; i++) {
+      var hit = true;
+      for (var j = 0; j < key.length; j++) if (att[i + j] !== key[j]) { hit = false; break; }
+      if (!hit) continue;
+      var p = i + key.length, h = att[p];
+      if (h >= 0x40 && h <= 0x57) return att.subarray(p + 1, p + 1 + (h - 0x40));
+      if (h === 0x58) return att.subarray(p + 2, p + 2 + att[p + 1]);
+      if (h === 0x59) return att.subarray(p + 3, p + 3 + ((att[p + 1] << 8) | att[p + 2]));
+    }
+    return null;
+  }
+  function noteBody(kind, body) {
+    var o = {};
     try {
-      cc.create = function (opt) { return create(opt).then(function (c) { if (c) noteCredential('reg', c); return c; }); };
-      cc.get = function (opt) { return get(opt).then(function (c) { if (c) noteCredential('login', c); return c; }); };
+      var c = (JSON.parse(String(body)) || {}).credential || {}, r = c.response || {}, ad = null;
+      if (c.authenticatorAttachment) o.att = String(c.authenticatorAttachment);
+      if (r.transports && r.transports.join) o.tr = r.transports.join(',');
+      if (r.authenticatorData) ad = b64uBytes(r.authenticatorData);
+      else if (r.attestationObject) ad = authDataIn(b64uBytes(r.attestationObject));
+      readAuthData(ad, o);
+    } catch (e) {
+      o.berr = (e && e.name) || 'Error';
+    }
+    SENT[kind] = o;
+  }
+  // 2 通りの読み方をまとめる。src＝h（包み）・b（送る中身）・hb（両方）・x（どちらも読めず）。食い違えば f2 に残す。
+  function credInfo(kind) {
+    var h = CRED[kind], s = SENT[kind];
+    var o = Object.assign({}, s || {}, h || {});
+    o.src = ((h && h.f) ? 'h' : '') + ((s && s.f) ? 'b' : '');
+    if (!o.src) o.src = 'x';
+    if (h && s && h.f && s.f && h.f !== s.f) o.f2 = s.f;
+    o.hook = hookInfo();
+    return o;
+  }
+  // navigator.credentials の呼び出しを包む（中身は変えない）。包み方は 2 通り：
+  //  (1) 型の元（CredentialsContainer.prototype）を包む。
+  //  (2) だめなら、navigator.credentials そのものを包み、その物を持ち続ける
+  //      （持っていないと、ブラウザがその物を作り直して、包みが外れることがある）。
+  var HOOK = { mode: 'none', calls: 0, keep: null };
+  function wrapCall(orig, kind) {
+    return function (opt) {
+      HOOK.calls++;
+      return orig.call(this || navigator.credentials, opt).then(function (c) {
+        try { if (c) noteCredential(kind, c); } catch (e) { /* 印を読めなくても、結果はそのまま返す */ }
+        return c;
+      });
+    };
+  }
+  function hookProto() {
+    try {
+      var P = window.CredentialsContainer && window.CredentialsContainer.prototype;
+      if (!P || typeof P.create !== 'function' || typeof P.get !== 'function') return;
+      var c0 = P.create, g0 = P.get;
+      P.create = wrapCall(c0, 'reg');
+      P.get = wrapCall(g0, 'login');
+      if (P.create !== c0 && P.get !== g0) HOOK.mode = 'proto';
+    } catch (e) { /* 次の手（そのものを包む）へ */ }
+  }
+  function hookInstance() {
+    try {
+      var cc = navigator.credentials;
+      if (!cc) return;
+      HOOK.keep = cc;
+      if (HOOK.mode === 'proto' || cc.__pkWrapped) return;
+      var c0 = cc.create, g0 = cc.get;
+      cc.create = wrapCall(c0, 'reg');
+      cc.get = wrapCall(g0, 'login');
+      if (cc.create !== c0) HOOK.mode = 'inst';
+      cc.__pkWrapped = true;
     } catch (e) { /* 包めないブラウザでは、印を読まずに進める */ }
-  })();
+  }
+  function hookInfo() { return HOOK.mode + ':' + HOOK.calls; }
+  hookProto();
+  hookInstance();
 
-  // ---- 通信の記録（行き先と HTTP の番号だけ。中身・鍵・トークンは残さない）
+  // ---- 通信の記録（行き先と HTTP の番号だけ。鍵・トークンは残さない）
+  //      中身を読むのは、パスキーの確かめの 2 つの呼び出しだけ（端末の印を読むため。上の noteBody）
   var nativeFetch = window.fetch.bind(window);
   function loggedFetch(input, init) {
     var url = (typeof input === 'string') ? input : ((input && input.url) || String(input));
@@ -94,6 +175,8 @@
     try {
       var u = new URL(url, location.href);
       rec.p = u.pathname + (u.searchParams.has('grant_type') ? '?grant_type=' + u.searchParams.get('grant_type') : '');
+      if (u.pathname.indexOf('/passkeys/registration/verify') >= 0) noteBody('reg', init && init.body);
+      else if (u.pathname.indexOf('/passkeys/authentication/verify') >= 0) noteBody('login', init && init.body);
     } catch (e) { /* 行き先を読めないときは、そのまま */ }
     NET.push(rec);
     return nativeFetch(input, init).then(
@@ -190,7 +273,7 @@
   function infoText(i) {
     if (!i) return '';
     var parts = [];
-    ['att', 'tr', 'f', 'aaguid', 'aal', 'amr', 'deleted'].forEach(function (k) {
+    ['att', 'tr', 'f', 'f2', 'aaguid', 'aal', 'amr', 'deleted', 'hook', 'src', 'herr', 'berr'].forEach(function (k) {
       if (i[k] != null && i[k] !== '') parts.push(k + '=' + i[k]);
     });
     if (i.key) parts.push((OBS_LABEL[i.key] || i.key) + '＝' + (OBS_LABEL[i.v] || i.v));
@@ -218,6 +301,7 @@
   function resultText() {
     return [
       'パスキーの実機の試し（結果）',
+      '版: ' + PAGE_VER,
       '開き方: ' + MODE_LABEL,
       '端末・ブラウザ: ' + navigator.userAgent,
       '対応: ' + probeText(),
@@ -261,7 +345,7 @@
   function brief(rec) {
     if (!rec) return null;
     var i = rec.info || {}, o = { at: rec.at };
-    ['att', 'tr', 'f', 'aaguid', 'aal', 'amr', 'name', 'code', 'status', 'deleted'].forEach(function (k) {
+    ['att', 'tr', 'f', 'f2', 'aaguid', 'aal', 'amr', 'name', 'code', 'status', 'deleted', 'hook', 'src', 'herr', 'berr'].forEach(function (k) {
       if (i[k] != null && i[k] !== '') o[k] = String(i[k]).slice(0, 48);
     });
     if (i.message) o.msg = String(i.message).slice(0, 70);
@@ -270,7 +354,7 @@
   function summary() {
     var p = S.probe || {};
     var o = {
-      v: 1, m: MODE, t: stamp(), n: S.log.length, ua: navigator.userAgent.slice(0, 130),
+      v: 1, pv: PAGE_VER, m: MODE, t: stamp(), n: S.log.length, ua: navigator.userAgent.slice(0, 130),
       pr: { w: p.webauthn ? 1 : 0, u: p.uvpa === true ? 1 : p.uvpa === false ? 0 : null, c: p.caps || null },
       obs: S.obs
     };
@@ -319,18 +403,20 @@
       return await claims();
     },
     'register': async function () {
-      CRED.reg = null;
+      CRED.reg = null; SENT.reg = null;
+      hookInstance();
       unwrap(await S.sb.auth.registerPasskey(passkeyOptions()));
-      return Object.assign({}, CRED.reg || {});
+      return credInfo('reg');
     },
     'logout': async function () {
       unwrap(await S.sb.auth.signOut({ scope: 'local' }));
       return null;
     },
     'passkey-login': async function () {
-      CRED.login = null;
+      CRED.login = null; SENT.login = null;
+      hookInstance();
       unwrap(await S.sb.auth.signInWithPasskey(passkeyOptions()));
-      return Object.assign({}, CRED.login || {}, (await claims()) || {});
+      return Object.assign(credInfo('login'), (await claims()) || {});
     },
     'cleanup': async function () {
       var list = unwrap(await S.sb.auth.passkey.list()) || [];
@@ -378,6 +464,19 @@
     await refreshState();
     show('cleanup-done', true);
   }
+  async function localClear() {
+    S.persist = false;
+    try { if (S.sb) await S.sb.auth.signOut({ scope: 'local' }); } catch (e) { /* 入っていなくても進める */ }
+    try {
+      localStorage.removeItem(CFG_KEY); localStorage.removeItem(LOG_KEY); localStorage.removeItem(SESSION_KEY);
+    } catch (e) { /* 進める */ }
+    S.sb = null; S.cfg = null;
+    await refreshState();
+    var e = $('res-local-clear');
+    e.textContent = '○ この端末の控えを消しました';
+    e.className = 'res ok';
+    e.hidden = false;
+  }
   function copyText(s, doneId) {
     function ok() { text(doneId, 'コピーしました'); }
     function ng() { text(doneId, 'コピーできませんでした。記録の文字を長押しして、コピーしてください。'); }
@@ -408,6 +507,7 @@
       'logout': function () { run('logout'); },
       'passkey-login': function () { run('passkey-login'); },
       'cleanup': cleanup,
+      'local-clear': localClear,
       'cfg-apply': function () { applyConfig($('cfg-text').value); },
       'cfg-copy': function () { if (S.cfg) copyText(S.cfg.raw, 'cfg-copy-done'); },
       'copy-result': function () { copyText(resultText(), 'copy-done'); }

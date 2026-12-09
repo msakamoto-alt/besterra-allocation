@@ -61,6 +61,7 @@
     <h1>パスキーの試し</h1>
     <p class="lead">顔や指紋でのログイン（パスキー）が、この端末で動くかを確かめるページです。試し用のプロジェクトにだけつながり、統合管理ツールの本番のデータには触れません。</p>
     <p class="state"><span id="mode">開き方を見ています…</span>／<span id="state">読み込んでいます…</span></p>
+    <p class="hint" id="ver">このページは「版 2」です（12/09 に直した版）。</p>
 
     <section class="card">
       <h2>つなぐ先の設定</h2>
@@ -142,6 +143,9 @@
       <button type="button" data-act="cleanup">サーバーのパスキーを消して、ログアウト</button>
       <p class="res" id="res-cleanup" hidden></p>
       <p id="cleanup-done" class="done" hidden>片付けが済みました。端末に残ったパスキー（設定の「パスワード」の中）と、ホーム画面のアイコンも消してください。</p>
+      <button type="button" class="sub" data-act="local-clear">この端末の控えだけ消す</button>
+      <p class="res" id="res-local-clear" hidden></p>
+      <p class="hint">ログインしていない画面に残った、設定と記録の控えを消すときに押します（サーバーの物は消しません）。</p>
     </section>
 
     <section class="card">
@@ -155,7 +159,7 @@
     </section>
   </main>
 
-  <script src="pk-test.js?v=202612091425"></script>
+  <script src="pk-test.js?v=202612091515"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"
           integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV"
           crossorigin="anonymous"></script>
