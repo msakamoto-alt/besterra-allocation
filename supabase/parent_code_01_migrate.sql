@@ -166,7 +166,8 @@ begin
     raise exception '帯は real か test です: %', p_band;
   end if;
 end $$;
-revoke all on function next_parent_code(text) from public;
+-- 2026-12-09: anon も外す（public だけでは anon が残る。parent_code_04_test_seq.sql と同じ形）。
+revoke all on function next_parent_code(text) from public, anon;
 grant execute on function next_parent_code(text) to authenticated, service_role;
 
 commit;

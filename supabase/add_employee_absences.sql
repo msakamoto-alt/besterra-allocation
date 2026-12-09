@@ -7,7 +7,7 @@
 --
 -- 全列 text（id のみサロゲート）。kind は 長期休暇/休職/育休/産休/その他。
 -- start_date / end_date は YYYY/MM/DD のテキスト。
--- RLS：読=anon+authenticated／書=authenticated（編集ログイン中のみ）。
+-- RLS：読=authenticated／書=authenticated（どちらもログイン中のみ。読む側の anon は 2026-12-09 に外した）。
 -- 使い方：Supabase ダッシュボード → SQL Editor に貼り付け → Run。冪等。
 
 create table if not exists public.employee_absences (
@@ -31,7 +31,8 @@ drop policy if exists w_absences_ins  on public.employee_absences;
 drop policy if exists w_absences_upd  on public.employee_absences;
 drop policy if exists w_absences_del  on public.employee_absences;
 
-create policy read_absences  on public.employee_absences for select to anon, authenticated using (true);
+-- 2026-12-09: 読むのはログインした人だけ（anon を外した）。画面はどれもログインのあとに読むので、表示は変わらない。
+create policy read_absences  on public.employee_absences for select to authenticated using (true);
 create policy w_absences_ins on public.employee_absences for insert to authenticated with check (true);
 create policy w_absences_upd on public.employee_absences for update to authenticated using (true) with check (true);
 create policy w_absences_del on public.employee_absences for delete to authenticated using (true);
